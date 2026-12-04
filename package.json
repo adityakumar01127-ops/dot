@@ -1,0 +1,18 @@
+{
+  "name": "puni",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/puni-protocol",
+    "apps/puni-dot"
+  ],
+  "scripts": {
+    "test": "npm run test:ts && npm run test:py && npm run test:rs",
+    "test:ts": "npm run test --workspaces --if-present",
+    "test:py": "cd services/puni-daemon && uv run pytest -q",
+    "test:rs": "cd apps/puni-dot/src-tauri && cargo test",
+    "dev:dot": "npm run tauri --workspace apps/puni-dot -- dev",
+    "dev:daemon": "cd services/puni-daemon && uv run python -m puni_daemon",
+    "demo": "cd services/puni-daemon && uv run python -m puni_daemon.tools.demo"
+  }
+}
