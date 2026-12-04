@@ -160,7 +160,7 @@ def classify_provider_error(exc: Exception) -> tuple[str, float]:
         "overloaded", "timeout", "timed out", "disconnected", "connection",
         "remoteprotocol", "connecterror", "readerror", "service",
     )):
-        return "transient", 15.0
+        return "transient", 45.0
     return "fatal", 0.0
 
 

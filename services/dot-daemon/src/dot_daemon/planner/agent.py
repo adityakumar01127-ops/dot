@@ -128,8 +128,8 @@ class AgentLoop:
         planner: PlannerProvider,
         memory: Optional[AdminBehaviorStore] = None,
         max_steps: int = MAX_STEPS,
-        step_settle_s: float = 0.55,
-        done_hold_s: float = 0.7,
+        step_settle_s: float = 0.30,
+        done_hold_s: float = 0.45,
     ) -> None:
         self.rt = rt
         self.planner = planner

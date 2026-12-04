@@ -146,3 +146,64 @@ def test_vectorized_audio_helpers_match_python_lists():
     flat_py = _concat_samples([arr1.tolist(), arr2.tolist()])
     assert len(flat_np) == len(flat_py) == 6
     assert all(abs(a - b) < 1e-6 for a, b in zip(flat_np, flat_py))
+
+
+async def test_cascade_routes_text_steps_to_groq_fast_lane_and_vision_steps_to_gemini(monkeypatch):
+    for var in (
+        "GEMINI_API_KEY", "GEMINI_API_KEYS", "GOOGLE_API_KEY",
+        "GROQ_API_KEY", "CEREBRAS_API_KEY", "OPENROUTER_API_KEY",
+        "MISTRAL_API_KEY", "GITHUB_TOKEN", "GITHUB_MODELS_KEY",
+        "NVIDIA_API_KEY", "HF_TOKEN", "HUGGINGFACE_API_KEY", "DOT_OPENAI_BASE_URL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("DOT_LOCAL_FALLBACK", "0")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake_gem")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+
+    gem = GeminiPlanner(api_key="fake_gem")
+    gem_calls = 0
+
+    async def fake_gem_plan(goal, screen, history, ctx, admin_profile=""):
+        nonlocal gem_calls
+        gem_calls += 1
+        gem.last_model_used = "gemini-3.5-flash-lite"
+        return StepPlan(
+            thought="vision step",
+            status="continue",
+            hud_verb="Clicking icon",
+            action=PlannedAction(kind="click", x_norm=500, y_norm=500),
+        )
+
+    monkeypatch.setattr(gem, "plan_step", fake_gem_plan)
+
+    async def fake_post(self, url, headers=None, json=None):
+        plan = StepPlan(
+            thought="fast groq text step",
+            status="continue",
+            hud_verb="Opening Photos",
+            action=PlannedAction(kind="app.open", app="Photos"),
+        )
+        return SimpleNamespace(
+            status_code=200,
+            text="",
+            json=lambda: {"choices": [{"message": {"content": plan.model_dump_json()}}]},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    cascade = FreeCascadePlanner(gemini=gem)
+
+    # 1. Text/AX-only step (no screenshot) -> Groq fast-lane, 0 Gemini calls
+    text_screen = NullAdapter().observe_screen(include_screenshot=False)
+    res_text = await cascade.plan_step("open Photos", text_screen, [], [])
+    assert gem_calls == 0
+    assert cascade.last_provider_used.startswith("groq:")
+    assert res_text.action is not None and res_text.action.app == "Photos"
+
+    # 2. Vision step (screenshot attached) -> Gemini first
+    vision_screen = NullAdapter().observe_screen(include_screenshot=False)
+    vision_screen.screenshot_jpeg_b64 = "ZmFrZQ=="
+    res_vis = await cascade.plan_step("click red play button", vision_screen, [], [])
+    assert gem_calls == 1
+    assert cascade.last_provider_used == "gemini:gemini-3.5-flash-lite"
+    assert res_vis.action is not None and res_vis.action.kind == "click"

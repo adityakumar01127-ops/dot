@@ -135,9 +135,15 @@ FALLBACK_GEMINI_MODELS = (
 class GeminiPlanner:
     name = "gemini"
 
-    def __init__(self, model: Optional[str] = None, api_key: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        model: Optional[str] = None,
+        api_key: Optional[str] = None,
+        max_models_per_call: int = 3,
+    ) -> None:
         self._explicit_model = model
         self._explicit_key = api_key
+        self._max_models_per_call = max(1, max_models_per_call)
         self._schema = inline_json_schema(StepPlan)
         self._cooldown_until: dict[str, float] = {}
         self._clients: dict[str, Any] = {}
@@ -200,7 +206,7 @@ class GeminiPlanner:
 
             client = genai.Client(
                 api_key=key,
-                http_options={"timeout": 10000, "retry_options": {"attempts": 1}},
+                http_options={"timeout": 5500, "retry_options": {"attempts": 1}},
             )
             self._clients[key] = client
         return client
@@ -213,15 +219,19 @@ class GeminiPlanner:
     ) -> StepPlan:
         keys = self._get_keys()
         last_err: Optional[Exception] = None
+        attempts = 0
 
         for key_idx, key in enumerate(keys):
             client = self._client_for_key(key)
             for candidate in self._candidate_models():
+                if attempts >= self._max_models_per_call:
+                    break
                 if abort_event is not None and abort_event.is_set():
                     raise asyncio.CancelledError()
                 ckey = candidate if key_idx == 0 else f"{key_idx}:{candidate}"
                 if time.monotonic() < self._cooldown_until.get(ckey, 0.0):
                     continue
+                attempts += 1
 
                 parts: list[dict[str, Any]] = []
                 if screenshot_b64:
@@ -467,6 +477,21 @@ class FreeCascadePlanner:
     ) -> StepPlan:
         had_any_ai = False
         last_err: Optional[Exception] = None
+        has_image = bool(screen.screenshot_jpeg_b64)
+        cloud_eps = configured_free_cloud_endpoints()
+        tried_keys: set[str] = set()
+
+        # 0. Fast-lane for text/AX-only steps (no screenshot): Groq/Cerebras respond in ~300-600 ms
+        #    and preserve Gemini free-tier quota for multimodal vision steps!
+        if not has_image:
+            for ep in cloud_eps:
+                if ep.provider_id not in {"groq", "cerebras"}:
+                    continue
+                had_any_ai = True
+                tried_keys.add(f"{ep.provider_id}:{ep.model}")
+                plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile)
+                if plan is not None:
+                    return plan
 
         # 1. Google Gemini + Gemma 4 pool (includes 100% Free-Tier Gemma 4 models)
         # Skip immediately (0 ms) if every configured Gemini key+model pair is cooling down.
@@ -485,8 +510,17 @@ class FreeCascadePlanner:
                 had_any_ai = True
                 last_err = e
 
-        # 2. Configured Free Cloud OpenAI-compatible providers (Groq, Cerebras, OpenRouter :free, Mistral, GitHub, NIM, HF)
-        for ep in configured_free_cloud_endpoints():
+        # 2. Remaining Configured Free Cloud OpenAI-compatible providers
+        #    When an image is present, prefer vision-capable endpoints first!
+        ordered_cloud = (
+            sorted(cloud_eps, key=lambda ep: (not ep.supports_vision,))
+            if has_image
+            else cloud_eps
+        )
+        for ep in ordered_cloud:
+            ckey = f"{ep.provider_id}:{ep.model}"
+            if ckey in tried_keys:
+                continue
             had_any_ai = True
             plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile)
             if plan is not None:
