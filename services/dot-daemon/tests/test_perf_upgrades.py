@@ -246,3 +246,43 @@ async def test_agent_loop_executes_action_attached_to_done_status():
     assert len(adapter.performed) == 1
     assert adapter.performed[0].kind == "url.open"
     assert adapter.performed[0].args["url"] == "https://www.youtube.com"
+
+
+def test_pick_first_video_element_skips_youtube_sidebar_subscriptions():
+    from dot_daemon.os_control.base import UIElement
+
+    els = [
+        UIElement(id=1, role="AXLink", label="Home", x=36, y=221, width=120, height=36),
+        UIElement(id=2, role="AXLink", label="Subscriptions", x=36, y=300, width=140, height=36),
+        UIElement(id=3, role="AXLink", label="Avengers Doomsday Official Teaser Trailer", x=520, y=320, width=420, height=28),
+    ]
+    picked = macos_mod.MacOSAdapter._pick_first_video_element(els, 1440, 900)
+    assert picked is not None
+    assert picked.id == 3
+
+
+async def test_agent_loop_breaks_identical_repeat_action_loop():
+    from dot_daemon.planner.agent import AgentLoop
+    from dot_daemon.runtime import DotRuntime
+
+    adapter = NullAdapter()
+    rt = DotRuntime(adapter=adapter)
+    calls = 0
+
+    class StuckPlanner:
+        name = "stuck"
+
+        async def plan_step(self, goal, screen, history, ctx, admin_profile=""):
+            nonlocal calls
+            calls += 1
+            return StepPlan(
+                thought="try again",
+                status="continue",
+                hud_verb="Playing first video",
+                action=PlannedAction(kind="browser.play_first"),
+            )
+
+    loop = AgentLoop(rt, StuckPlanner(), step_settle_s=0.0, done_hold_s=0.0)
+    outcome = await loop.run_goal("play the first video")
+    assert outcome == "interact_open"
+    assert calls == 3  # stopped cleanly at 3 instead of burning all 8 steps

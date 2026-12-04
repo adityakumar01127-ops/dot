@@ -588,8 +588,40 @@ class MacOSAdapter:
         raise NotImplementedError(f"{k} not implemented")
 
     # --- File, System, Media & Clipboard helpers -------------------------------
+    _YT_NAV_SKIP = frozenset({
+        "home", "shorts", "subscriptions", "you", "history", "watch later",
+        "liked videos", "playlists", "downloads", "settings", "sign in",
+        "skip navigation", "create", "notifications", "filters", "youtube home",
+        "trending", "music", "gaming", "news", "sports", "courses", "podcasts",
+        "your videos", "your clips", "report history", "help", "send feedback",
+    })
+
+    @classmethod
+    def _pick_first_video_element(
+        cls, elements: list[UIElement], screen_width: int, screen_height: int
+    ) -> Optional[UIElement]:
+        """Select the first real video link or thumbnail in the main content area (never the sidebar)."""
+        min_x = max(240, int(screen_width * 0.17))
+        min_y = 180
+        candidates: list[UIElement] = []
+        for e in elements:
+            if e.x < min_x or e.y < min_y or e.y > screen_height - 40:
+                continue
+            low = e.label.strip().lower()
+            if low in cls._YT_NAV_SKIP:
+                continue
+            if e.role == "AXLink" and len(e.label.strip()) >= 12:
+                candidates.append(e)
+            elif e.role == "AXImage" and e.width >= 180 and e.height >= 100:
+                candidates.append(e)
+        if not candidates:
+            return None
+        # Prefer top-most video result in main content column
+        candidates.sort(key=lambda el: (el.y // 40, el.x))
+        return candidates[0]
+
     def _browser_play_first(self) -> str:
-        """Click/open the first video result in Chrome or Safari, or via AXLink fallback."""
+        """Click/open the first video result in Chrome or Safari, or via AX content-area fallback."""
         front = (self.active_window().app_name or "").lower()
         js = (
             "(function(){var a=document.querySelector('ytd-video-renderer a#video-title, a#video-title-link, a[href*=\"/watch?v=\"]');"
@@ -609,14 +641,15 @@ class MacOSAdapter:
             )
             if r.returncode == 0 and r.stdout.strip():
                 return f"playing: {r.stdout.strip()[:80]}"
-        # Fallback: inspect AX elements for a video link or center-left first video card
-        els = self._collect_elements(max_items=60, max_depth=10)
-        for e in els:
-            if e.role == "AXLink" and len(e.label) > 8 and e.y > 160:
-                self._mouse_click(e.x, e.y, clicks=1)
-                return f"clicked video link {e.label[:60]}"
+        # Fallback: inspect deeper AX tree in main content column (skipping left sidebar)
         sw, sh = self.logical_screen_size()
-        self._mouse_click(int(sw * 0.34), int(sh * 0.36), clicks=1)
+        els = self._collect_elements(max_items=120, max_depth=14, screen_size=(sw, sh))
+        target = self._pick_first_video_element(els, sw, sh)
+        if target is not None:
+            self._mouse_click(target.x, target.y, clicks=1)
+            return f"clicked video {target.label[:60]}"
+        # Safe main-content fallback well right of YouTube's 240px sidebar
+        self._mouse_click(int(sw * 0.38), int(sh * 0.36), clicks=1)
         return "clicked first video area"
 
     def _photos_select_first(self) -> str:

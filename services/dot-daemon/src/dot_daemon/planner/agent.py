@@ -177,6 +177,8 @@ class AgentLoop:
     async def run_goal(self, goal: str, input_source: str = "voice") -> str:
         """Execute an Admin goal across multiple screen observations. Returns outcome."""
         history: list[str] = []
+        last_action_sig: Optional[tuple[str, str, str]] = None
+        repeat_count = 0
         profile_txt = self.memory.prompt_profile_summary() if self.memory else ""
         await self.rt.set_state("ACTING", label="Watching screen…")
 
@@ -292,6 +294,24 @@ class AgentLoop:
             if res.status in {"denied", "aborted"}:
                 log.info("goal stopped because step %d returned %s", step_idx, res.status)
                 return res.status
+
+            sig = (spec.kind, str(sorted(spec.args.items())), (res.detail or "")[:120])
+            if sig == last_action_sig:
+                repeat_count += 1
+                if repeat_count >= 2:
+                    log.warning("breaking repeat loop on %s after %d identical executions", spec.kind, repeat_count + 1)
+                    await self.rt.set_state(
+                        "INTERACT",
+                        label="Action repeated",
+                        message=f"Repeated {spec.kind} ({res.detail or 'no change'}) without progress. Please clarify or enable Screen Recording.",
+                        choices=["Open Screen Settings", "Cancel"],
+                        attention=True,
+                    )
+                    return "interact_open"
+                history.append(f"WARNING: {spec.kind} repeated with identical result ({res.detail}); try a different action or finish.")
+            else:
+                last_action_sig = sig
+                repeat_count = 0
 
             await self.rt.set_state("ACTING", label="Watching screen…")
             if self.step_settle_s > 0:
