@@ -5,12 +5,55 @@ checked with AXIsProcessTrusted and surfaced as PermissionMissing.
 """
 from __future__ import annotations
 
+import difflib
+from pathlib import Path
 import subprocess
 from typing import Any, Optional
 
 from ..errors import PermissionMissing
 from ..safety.tiers import ActionSpec
 from .base import UINode, WindowInfo
+
+_APP_DIRS = (
+    Path("/Applications"),
+    Path("/System/Applications"),
+    Path("/System/Applications/Utilities"),
+    Path.home() / "Applications",
+)
+_APP_ALIASES: dict[str, str] = {
+    "apple music": "Music",
+    "chrome": "Google Chrome",
+    "vscode": "Visual Studio Code",
+    "vs code": "Visual Studio Code",
+    "settings": "System Settings",
+    "system preferences": "System Settings",
+}
+_WEB_SHORTCUTS: dict[str, str] = {
+    "youtube": "https://www.youtube.com",
+    "gmail": "https://mail.google.com",
+    "github": "https://github.com",
+    "google": "https://www.google.com",
+}
+
+
+def _resolve_macos_target(raw: str) -> tuple[list[str], str]:
+    key = raw.strip().lower()
+    if key in _APP_ALIASES:
+        return ["open", "-a", _APP_ALIASES[key]], _APP_ALIASES[key]
+    installed: dict[str, str] = {}
+    for d in _APP_DIRS:
+        if d.is_dir():
+            for p in d.glob("*.app"):
+                installed[p.stem.lower()] = p.stem
+    if key in installed:
+        return ["open", "-a", installed[key]], installed[key]
+    close = difflib.get_close_matches(key, installed.keys(), n=1, cutoff=0.72)
+    if close:
+        match = installed[close[0]]
+        return ["open", "-a", match], match
+    if key in _WEB_SHORTCUTS:
+        return ["open", _WEB_SHORTCUTS[key]], key.title()
+    return ["open", "-a", raw], raw
 
 
 def _ax():
@@ -88,8 +131,9 @@ class MacOSAdapter:
             app = str(action.args.get("app", ""))
             if not app or "/" in app:
                 raise ValueError("app.open requires a plain application name")
-            subprocess.run(["open", "-a", app], check=True, timeout=10)
-            return f"opened {app}"
+            cmd, resolved = _resolve_macos_target(app)
+            subprocess.run(cmd, check=True, timeout=10)
+            return f"opened {resolved}"
         if action.kind == "tree.inspect":
             return str(self.inspect_tree().to_dict())[:2000]
         if action.kind == "window.active":

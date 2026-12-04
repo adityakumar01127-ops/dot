@@ -13,7 +13,10 @@ from .safety.tiers import ActionSpec
 
 log = logging.getLogger(__name__)
 
-_OPEN_RE = re.compile(r"^(?:hey\s+puni[\s,]+)?(?:please\s+)?open\s+([a-z0-9 _.-]{1,40})$", re.IGNORECASE)
+_OPEN_RE = re.compile(
+    r"(?:^|\b)(?:open|launch)\s+(?:up\s+)?(?:the\s+|a\s+|an\s+)?([a-z0-9 _.-]{1,40})$",
+    re.IGNORECASE,
+)
 _CONFIRM_WORDS = frozenset({"confirm", "approve", "yes", "allow", "proceed"})
 _DENY_WORDS = frozenset({"cancel", "deny", "no", "reject"})
 _STOP_WORDS = frozenset({"stop", "abort", "halt", "nevermind", "never mind"})
@@ -77,12 +80,12 @@ class VoiceIntentRouter:
             self._spawn(self.rt.router.execute(action))
             return
 
-        # 4. Tier 1: "open <App>"
-        m = _OPEN_RE.match(clean)
+        # 4. Tier 1: "open <App>" (matches anywhere after wake phrase like "Hepuni. Open YouTube")
+        m = _OPEN_RE.search(clean)
         if m:
-            app_name = m.group(1).strip(" .,-")
+            app_name = re.sub(r"^(?:the|a|an)\s+", "", m.group(1).strip(" .,-"), flags=re.IGNORECASE)
             if app_name:
-                action = ActionSpec(kind="app.open", target_label=f"Open {app_name}", args={"app": app_name})
+                action = ActionSpec(kind="app.open", target_label=f"Opening {app_name}", args={"app": app_name})
                 self._spawn(self.rt.router.execute(action))
                 return
 

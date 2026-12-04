@@ -10,7 +10,7 @@ async def test_open_app_dispatches_tier1_action():
     adapter = NullAdapter()
     rt = PuniRuntime(adapter=adapter)
     vr = VoiceIntentRouter(rt, echo_hold_s=0.05)
-    await vr.on_transcript("Open Calculator.", True, 0.95)
+    await vr.on_transcript("Hepuni. Open a Calculator.", True, 0.95)
     await asyncio.sleep(0.05)
     assert len(adapter.performed) == 1
     assert adapter.performed[0].kind == "app.open"

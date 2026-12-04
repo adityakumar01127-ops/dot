@@ -86,7 +86,7 @@ class PermissionRouter:
                 return result
 
         if tier is not Tier.T0:
-            await self._set_state("ACTING", label=action.kind[:48])
+            await self._set_state("ACTING", label=(action.target_label or action.kind)[:48])
         try:
             detail = await asyncio.to_thread(self.adapter.perform, action)
             result = OsActionResultParams(action_id=action.action_id, status="ok", tier=int(tier),
