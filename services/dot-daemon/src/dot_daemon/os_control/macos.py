@@ -7,10 +7,13 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import difflib
+import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import time
 from typing import Any, Optional
 
@@ -109,17 +112,52 @@ def _ax_rect(AS: Any, element: Any) -> Optional[tuple[int, int, int, int]]:
         return None
 
 
-def _discover_apps() -> dict[str, Path]:
-    """Map lowercase app stem -> full .app bundle Path (prefers user/downloaded apps first)."""
+_APP_CACHE_LOCK = threading.Lock()
+_APP_CACHE: dict[str, Path] = {}
+_APP_CACHE_TS: float = 0.0
+_APP_CACHE_TTL_S = 60.0
+_SCREEN_RECORDING_REQUESTED = False
+
+
+def _scan_app_dir(base: Path, found: dict[str, Path], max_depth: int = 2) -> None:
+    """Fast bounded walk for .app bundles without descending into .app/Contents trees."""
+    stack: list[tuple[Path, int]] = [(base, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith("."):
+                        continue
+                    if name.endswith(".app"):
+                        p = Path(entry.path)
+                        found.setdefault(p.stem.lower(), p)
+                        continue  # Never descend into .app/Contents/...
+                    if depth < max_depth:
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append((Path(entry.path), depth + 1))
+                        except OSError:
+                            continue
+        except OSError:
+            continue
+
+
+def _discover_apps(*, force_refresh: bool = False) -> dict[str, Path]:
+    """Map lowercase app stem -> full .app bundle Path (prefers user/downloaded apps first).
+
+    Cached for 60s so repeated `app.open` calls resolve in <0.1 ms instead of walking disk.
+    """
+    global _APP_CACHE, _APP_CACHE_TS
+    now = time.monotonic()
+    with _APP_CACHE_LOCK:
+        if not force_refresh and _APP_CACHE and (now - _APP_CACHE_TS) < _APP_CACHE_TTL_S:
+            return dict(_APP_CACHE)
+
     found: dict[str, Path] = {}
     for base in _APP_DIRS:
-        if not base.is_dir():
-            continue
-        for p in base.rglob("*.app"):
-            # Skip nested helper .app bundles inside another .app/Contents
-            if ".app/Contents/" in str(p):
-                continue
-            found.setdefault(p.stem.lower(), p)
+        _scan_app_dir(base, found, max_depth=2)
     try:
         res = subprocess.run(
             ["mdfind", "kMDItemKind == 'Application'"],
@@ -131,6 +169,10 @@ def _discover_apps() -> dict[str, Path]:
                 found.setdefault(p.stem.lower(), p)
     except Exception:
         pass
+
+    with _APP_CACHE_LOCK:
+        _APP_CACHE = dict(found)
+        _APP_CACHE_TS = time.monotonic()
     return found
 
 
@@ -252,16 +294,22 @@ class MacOSAdapter:
 
         return walk(win, 0)
 
-    def _collect_elements(self, max_items: int = 75, max_depth: int = 8) -> list[UIElement]:
+    def _collect_elements(
+        self,
+        max_items: int = 75,
+        max_depth: int = 8,
+        info: Optional[WindowInfo] = None,
+        screen_size: Optional[tuple[int, int]] = None,
+    ) -> list[UIElement]:
         AS = _ax()
         if not AS.AXIsProcessTrusted():
             return []
-        info = self.active_window()
+        info = info or self.active_window()
         if info.pid is None:
             return []
         ax_app = AS.AXUIElementCreateApplication(info.pid)
         root = _ax_attr(AS, ax_app, AS.kAXFocusedWindowAttribute) or ax_app
-        sw, sh = self.logical_screen_size()
+        sw, sh = screen_size or self.logical_screen_size()
         out: list[UIElement] = []
 
         def visit(el: Any, depth: int) -> None:
@@ -297,11 +345,14 @@ class MacOSAdapter:
         return out
 
     def _capture_screenshot_b64(self) -> tuple[Optional[str], Optional[str]]:
+        global _SCREEN_RECORDING_REQUESTED
         try:
             Q = _quartz()
             if hasattr(Q, "CGPreflightScreenCaptureAccess") and not Q.CGPreflightScreenCaptureAccess():
-                if hasattr(Q, "CGRequestScreenCaptureAccess"):
+                if not _SCREEN_RECORDING_REQUESTED and hasattr(Q, "CGRequestScreenCaptureAccess"):
+                    _SCREEN_RECORDING_REQUESTED = True
                     Q.CGRequestScreenCaptureAccess()
+                return None, "Screen Recording permission missing (System Settings > Privacy & Security > Screen Recording)"
         except Exception:
             pass
         with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
@@ -326,8 +377,15 @@ class MacOSAdapter:
     def observe_screen(self, include_screenshot: bool = True) -> ScreenState:
         sw, sh = self.logical_screen_size()
         win = self.active_window()
-        elements = self._collect_elements()
-        b64, err = self._capture_screenshot_b64() if include_screenshot else (None, None)
+        if include_screenshot:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_el = pool.submit(self._collect_elements, 75, 8, win, (sw, sh))
+                fut_shot = pool.submit(self._capture_screenshot_b64)
+                elements = fut_el.result()
+                b64, err = fut_shot.result()
+        else:
+            elements = self._collect_elements(info=win, screen_size=(sw, sh))
+            b64, err = None, None
         return ScreenState(window=win, screen_width=sw, screen_height=sh,
                            elements=elements, screenshot_jpeg_b64=b64, screenshot_error=err)
 

@@ -107,20 +107,49 @@ export class Hud {
   }
 
   private setView(next: Omit<HudView, "connected">) {
-    const prev = this.view.state;
+    const prev = this.view;
     this.view = { ...next, connected: this.view.connected };
-    if (next.state !== prev) this.deps.resize(next.state);
+    if (next.state !== prev.state) {
+      this.deps.resize(next.state);
+      this.render();
+      return;
+    }
+    // Flicker-free in-place update while ACTING so the CSS waveform never resets
+    if (next.state === "ACTING") {
+      this.syncRootMeta();
+      const verb = this.root.querySelector<HTMLElement>(".verb");
+      if (verb) {
+        verb.textContent = next.label ?? "Working";
+        return;
+      }
+    }
+    // Preserve active typed input in INTERACT when label/message/choices are unchanged
+    if (
+      next.state === "INTERACT" &&
+      next.label === prev.label &&
+      next.message === prev.message &&
+      JSON.stringify(next.choices ?? []) === JSON.stringify(prev.choices ?? [])
+    ) {
+      this.syncRootMeta();
+      return;
+    }
     this.render();
   }
 
-  render() {
-    const { state, label, summary, message, choices, attention, locked, connected } = this.view;
+  private syncRootMeta(): string {
+    const { state, label, attention, locked, connected } = this.view;
     this.root.dataset.state = state;
     this.root.dataset.connected = String(connected);
     this.root.dataset.locked = String(Boolean(locked));
     this.root.dataset.attention = String(Boolean(attention));
     const title = connected ? `Dot — ${state.toLowerCase()}` : "Dot — daemon offline";
     this.root.title = label ? `${title}: ${label}` : title;
+    return title;
+  }
+
+  render() {
+    const { state, label, summary, message, choices } = this.view;
+    const title = this.syncRootMeta();
     switch (state) {
       case "DORMANT":
         this.root.innerHTML = `<div class="dot" data-hit aria-label="${esc(title)}"></div>${

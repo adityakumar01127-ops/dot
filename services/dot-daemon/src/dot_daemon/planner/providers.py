@@ -15,6 +15,7 @@ import os
 import threading
 import time
 from typing import Any, Optional, Protocol
+import weakref
 
 from ..os_control.base import ScreenState
 from ..trace import log_trace
@@ -139,6 +140,8 @@ class GeminiPlanner:
         self._explicit_key = api_key
         self._schema = inline_json_schema(StepPlan)
         self._cooldown_until: dict[str, float] = {}
+        self._clients: dict[str, Any] = {}
+        self.last_model_used: str = ""
 
     @property
     def model(self) -> str:
@@ -175,22 +178,44 @@ class GeminiPlanner:
         ready = [m for m in dedup if now >= self._cooldown_until.get(m, 0.0)]
         return ready or dedup
 
+    def all_models_cooling_down(self) -> bool:
+        """Return True when every configured key+model pair is currently in cooldown."""
+        try:
+            keys = self._get_keys()
+        except PlannerConfigError:
+            return False
+        now = time.monotonic()
+        ordered = list(dict.fromkeys([self.model, *FALLBACK_GEMINI_MODELS]))
+        for key_idx, _ in enumerate(keys):
+            for candidate in ordered:
+                ckey = candidate if key_idx == 0 else f"{key_idx}:{candidate}"
+                if now >= self._cooldown_until.get(ckey, 0.0):
+                    return False
+        return True
+
+    def _client_for_key(self, key: str) -> Any:
+        client = self._clients.get(key)
+        if client is None:
+            from google import genai
+
+            client = genai.Client(
+                api_key=key,
+                http_options={"timeout": 10000, "retry_options": {"attempts": 1}},
+            )
+            self._clients[key] = client
+        return client
+
     def _call_sync(
         self,
         prompt: str,
         screenshot_b64: Optional[str],
         abort_event: Optional[threading.Event] = None,
     ) -> StepPlan:
-        from google import genai
-
         keys = self._get_keys()
         last_err: Optional[Exception] = None
 
         for key_idx, key in enumerate(keys):
-            client = genai.Client(
-                api_key=key,
-                http_options={"timeout": 10000, "retry_options": {"attempts": 1}},
-            )
+            client = self._client_for_key(key)
             for candidate in self._candidate_models():
                 if abort_event is not None and abort_event.is_set():
                     raise asyncio.CancelledError()
@@ -221,6 +246,7 @@ class GeminiPlanner:
                     if not raw:
                         raise RuntimeError(f"{candidate} returned empty output_text")
                     plan = parse_step_plan_payload(raw)
+                    self.last_model_used = candidate
                     log_trace("planner_ok", provider="gemini", key_slot=key_idx, model=candidate, latency_ms=dt_ms, status=plan.status, verb=plan.hud_verb)
                     return plan
                 except Exception as e:
@@ -243,6 +269,7 @@ class GeminiPlanner:
                                 store=False,
                             )
                             plan = parse_step_plan_payload(interaction.output_text or "")
+                            self.last_model_used = candidate
                             log_trace("planner_ok", provider="gemini-ax", key_slot=key_idx, model=candidate, status=plan.status, verb=plan.hud_verb)
                             return plan
                         except Exception as e2:
@@ -278,6 +305,24 @@ class GeminiPlanner:
         except asyncio.CancelledError:
             abort_event.set()
             raise
+
+
+_LOOP_HTTP_CLIENTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Any]" = weakref.WeakKeyDictionary()
+
+
+def _get_shared_http_client() -> Any:
+    """Reuse a keep-alive httpx.AsyncClient per event loop to avoid repeated TLS handshakes."""
+    import httpx
+
+    loop = asyncio.get_running_loop()
+    client = _LOOP_HTTP_CLIENTS.get(loop)
+    if client is None or getattr(client, "is_closed", False):
+        client = httpx.AsyncClient(
+            timeout=20.0,
+            limits=httpx.Limits(max_keepalive_connections=12, max_connections=24),
+        )
+        _LOOP_HTTP_CLIENTS[loop] = client
+    return client
 
 
 class OpenAICompatiblePlanner:
@@ -320,45 +365,45 @@ class OpenAICompatiblePlanner:
         attach_image = bool(self.supports_vision and screen.screenshot_jpeg_b64)
         use_json_format = True
 
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            for _attempt in range(2):
-                messages = build_openai_messages(SYSTEM_INSTRUCTION, prompt, screen, attach_image)
-                payload: dict[str, Any] = {
-                    "model": self.model,
-                    "messages": messages,
-                    "temperature": 0.1,
-                }
-                if use_json_format:
-                    payload["response_format"] = {"type": "json_object"}
-                t0 = time.monotonic()
-                resp = await client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers=headers,
-                    json=payload,
-                )
-                if resp.status_code == 400 and (use_json_format or attach_image):
-                    body = resp.text.lower()
-                    if "response_format" in body or "json" in body:
-                        use_json_format = False
-                        continue
-                    if attach_image and any(k in body for k in ("image", "vision", "multimodal")):
-                        attach_image = False
-                        continue
-                if resp.status_code >= 400:
-                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:220]}")
-                data = resp.json()
-                dt_ms = int((time.monotonic() - t0) * 1000)
-                raw = data["choices"][0]["message"]["content"]
-                plan = parse_step_plan_payload(raw)
-                log_trace(
-                    "planner_ok",
-                    provider=self.provider_label,
-                    model=self.model,
-                    latency_ms=dt_ms,
-                    status=plan.status,
-                    verb=plan.hud_verb,
-                )
-                return plan
+        client = _get_shared_http_client()
+        for _attempt in range(2):
+            messages = build_openai_messages(SYSTEM_INSTRUCTION, prompt, screen, attach_image)
+            payload: dict[str, Any] = {
+                "model": self.model,
+                "messages": messages,
+                "temperature": 0.1,
+            }
+            if use_json_format:
+                payload["response_format"] = {"type": "json_object"}
+            t0 = time.monotonic()
+            resp = await client.post(
+                f"{self.base_url}/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+            if resp.status_code == 400 and (use_json_format or attach_image):
+                body = resp.text.lower()
+                if "response_format" in body or "json" in body:
+                    use_json_format = False
+                    continue
+                if attach_image and any(k in body for k in ("image", "vision", "multimodal")):
+                    attach_image = False
+                    continue
+            if resp.status_code >= 400:
+                raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:220]}")
+            data = resp.json()
+            dt_ms = int((time.monotonic() - t0) * 1000)
+            raw = data["choices"][0]["message"]["content"]
+            plan = parse_step_plan_payload(raw)
+            log_trace(
+                "planner_ok",
+                provider=self.provider_label,
+                model=self.model,
+                latency_ms=dt_ms,
+                status=plan.status,
+                verb=plan.hud_verb,
+            )
+            return plan
         raise RuntimeError(f"{self.provider_label} ({self.model}) failed after retry")
 
 
@@ -424,17 +469,21 @@ class FreeCascadePlanner:
         last_err: Optional[Exception] = None
 
         # 1. Google Gemini + Gemma 4 pool (includes 100% Free-Tier Gemma 4 models)
-        try:
-            plan = await self.gemini.plan_step(goal, screen, history, conversation_context, admin_profile)
-            self.last_provider_used = f"gemini:{self.gemini.model}"
-            return plan
-        except PlannerConfigError:
-            pass
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
+        # Skip immediately (0 ms) if every configured Gemini key+model pair is cooling down.
+        if self.gemini.all_models_cooling_down():
             had_any_ai = True
-            last_err = e
+        else:
+            try:
+                plan = await self.gemini.plan_step(goal, screen, history, conversation_context, admin_profile)
+                self.last_provider_used = f"gemini:{self.gemini.last_model_used or self.gemini.model}"
+                return plan
+            except PlannerConfigError:
+                pass
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                had_any_ai = True
+                last_err = e
 
         # 2. Configured Free Cloud OpenAI-compatible providers (Groq, Cerebras, OpenRouter :free, Mistral, GitHub, NIM, HF)
         for ep in configured_free_cloud_endpoints():

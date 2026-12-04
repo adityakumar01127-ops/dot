@@ -25,6 +25,30 @@ BARGE_IN_SPEAKER_RMS = 0.14  # while TTS plays, ignore speaker bleed below this 
 ECHO_TAIL_S = 1.00
 
 
+def _frame_rms(frame) -> float:
+    """Fast RMS calculation: vectorized for numpy arrays, pure-Python fallback for lists."""
+    n = len(frame)
+    if n == 0:
+        return 0.0
+    if hasattr(frame, "dtype"):
+        import numpy as np
+
+        arr = np.asarray(frame, dtype=np.float32)
+        return float(np.sqrt(np.mean(arr * arr)))
+    return math.sqrt(sum(float(x) * float(x) for x in frame) / n)
+
+
+def _concat_samples(frames: list) -> list[float]:
+    """Flatten captured audio frames quickly (uses NumPy when frames are ndarrays)."""
+    if not frames:
+        return []
+    if hasattr(frames[0], "dtype"):
+        import numpy as np
+
+        return np.concatenate([np.asarray(f, dtype=np.float32).ravel() for f in frames]).tolist()
+    return [float(s) for f in frames for s in f]
+
+
 class VoicePipeline:
     def __init__(self, source: AudioSource, prob: SpeechProbability, stt: STT,
                  barge_in: BargeInController, on_transcript: OnTranscript,
@@ -45,8 +69,7 @@ class VoicePipeline:
         if not tts.is_playing and tail > ECHO_TAIL_S:
             return False
         # Allow intentional loud user barge-in straight into the mic; suppress speaker bleed
-        rms = math.sqrt(sum(float(x) * float(x) for x in frame) / max(1, len(frame)))
-        return rms < BARGE_IN_SPEAKER_RMS
+        return _frame_rms(frame) < BARGE_IN_SPEAKER_RMS
 
     async def run(self) -> None:
         pre_roll: list = []
@@ -82,7 +105,7 @@ class VoicePipeline:
                 utterance = []
 
     async def _finish(self, frames: list) -> None:
-        samples = [float(s) for f in frames for s in f]
+        samples = _concat_samples(frames)
         if not samples:
             return
         self.last_utterance_samples = samples

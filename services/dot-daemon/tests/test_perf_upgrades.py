@@ -1,0 +1,148 @@
+"""Unit tests for Dot performance, caching, pooling, and reliability upgrades."""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import numpy as np
+
+from dot_daemon import trace as trace_mod
+from dot_daemon.audio.pipeline import _concat_samples, _frame_rms
+from dot_daemon.os_control import macos as macos_mod
+from dot_daemon.os_control.null import NullAdapter
+from dot_daemon.planner.providers import (
+    FALLBACK_GEMINI_MODELS,
+    FreeCascadePlanner,
+    GeminiPlanner,
+    _get_shared_http_client,
+)
+from dot_daemon.planner.schema import PlannedAction, StepPlan
+
+
+def test_discover_apps_caches_and_handles_permission_error(tmp_path: Path, monkeypatch):
+    app_dir = tmp_path / "Applications"
+    (app_dir / "Photos.app" / "Contents" / "Nested.app").mkdir(parents=True)
+    blocked_dir = tmp_path / "Blocked"
+    blocked_dir.mkdir()
+
+    real_scandir = macos_mod.os.scandir
+    scan_calls = 0
+
+    def fake_scandir(path):
+        nonlocal scan_calls
+        scan_calls += 1
+        if Path(path) == blocked_dir:
+            raise PermissionError("sandbox blocked")
+        return real_scandir(path)
+
+    mdfind_calls = 0
+
+    def fake_run(cmd, **kw):
+        nonlocal mdfind_calls
+        mdfind_calls += 1
+        return SimpleNamespace(stdout="", returncode=0)
+
+    monkeypatch.setattr(macos_mod, "_APP_DIRS", (blocked_dir, app_dir))
+    monkeypatch.setattr(macos_mod.os, "scandir", fake_scandir)
+    monkeypatch.setattr(macos_mod.subprocess, "run", fake_run)
+    macos_mod._APP_CACHE.clear()
+    macos_mod._APP_CACHE_TS = 0.0
+
+    first = macos_mod._discover_apps(force_refresh=True)
+    assert "photos" in first
+    assert "nested" not in first  # never descended into Photos.app/Contents/
+    assert mdfind_calls == 1
+    first_scans = scan_calls
+
+    # Second call within TTL must hit cache (zero disk scans, zero mdfind calls)
+    second = macos_mod._discover_apps()
+    assert second == first
+    assert mdfind_calls == 1
+    assert scan_calls == first_scans
+
+
+async def test_cascade_skips_gemini_immediately_when_all_models_cooling_down(monkeypatch):
+    for var in (
+        "GEMINI_API_KEY", "GEMINI_API_KEYS", "GOOGLE_API_KEY",
+        "GROQ_API_KEY", "CEREBRAS_API_KEY", "OPENROUTER_API_KEY",
+        "MISTRAL_API_KEY", "GITHUB_TOKEN", "GITHUB_MODELS_KEY",
+        "NVIDIA_API_KEY", "HF_TOKEN", "HUGGINGFACE_API_KEY", "DOT_OPENAI_BASE_URL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("DOT_LOCAL_FALLBACK", "0")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+
+    gem = GeminiPlanner(api_key="fake_gem")
+    future = time.monotonic() + 120.0
+    for m in (gem.model, *FALLBACK_GEMINI_MODELS):
+        gem._cooldown_until[m] = future
+    assert gem.all_models_cooling_down() is True
+
+    gemini_calls = 0
+
+    async def should_not_be_called(*args, **kwargs):
+        nonlocal gemini_calls
+        gemini_calls += 1
+        raise AssertionError("Gemini should have been skipped while all models are cooling down")
+
+    monkeypatch.setattr(gem, "plan_step", should_not_be_called)
+
+    async def fake_post(self, url, headers=None, json=None):
+        plan = StepPlan(
+            thought="fast groq path",
+            status="continue",
+            hud_verb="Opening Safari",
+            action=PlannedAction(kind="app.open", app="Safari"),
+        )
+        return SimpleNamespace(
+            status_code=200,
+            text="",
+            json=lambda: {"choices": [{"message": {"content": plan.model_dump_json()}}]},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    cascade = FreeCascadePlanner(gemini=gem)
+    plan = await cascade.plan_step("open Safari", NullAdapter().observe_screen(), [], [])
+    assert gemini_calls == 0
+    assert plan.action is not None and plan.action.app == "Safari"
+    assert cascade.last_provider_used.startswith("groq:")
+
+
+async def test_shared_http_client_reuses_pool_per_loop():
+    c1 = _get_shared_http_client()
+    c2 = _get_shared_http_client()
+    assert c1 is c2
+
+
+def test_trace_skips_default_file_under_pytest_and_rotates_custom(tmp_path: Path, monkeypatch):
+    # Under pytest without DOT_TRACE_PATH, _resolve_trace_path() returns None
+    monkeypatch.delenv("DOT_TRACE_PATH", raising=False)
+    assert trace_mod._resolve_trace_path() is None
+
+    # With DOT_TRACE_PATH set, log_trace writes and trims when exceeding MAX_TRACE_BYTES
+    custom = tmp_path / "trace.jsonl"
+    monkeypatch.setenv("DOT_TRACE_PATH", str(custom))
+    monkeypatch.setattr(trace_mod, "MAX_TRACE_BYTES", 200)
+    monkeypatch.setattr(trace_mod, "TRIM_KEEP_BYTES", 100)
+
+    for i in range(10):
+        trace_mod.log_trace("perf_test", idx=i, payload="x" * 40)
+
+    assert custom.exists()
+    assert custom.stat().st_size < 350
+
+
+def test_vectorized_audio_helpers_match_python_lists():
+    arr1 = np.array([0.1, -0.2, 0.3, -0.4], dtype=np.float32)
+    arr2 = np.array([0.5, -0.5], dtype=np.float32)
+    rms_np = _frame_rms(arr1)
+    rms_py = _frame_rms(arr1.tolist())
+    assert abs(rms_np - rms_py) < 1e-6
+
+    flat_np = _concat_samples([arr1, arr2])
+    flat_py = _concat_samples([arr1.tolist(), arr2.tolist()])
+    assert len(flat_np) == len(flat_py) == 6
+    assert all(abs(a - b) < 1e-6 for a, b in zip(flat_np, flat_py))

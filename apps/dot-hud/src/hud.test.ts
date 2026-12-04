@@ -114,6 +114,22 @@ describe("Hud", () => {
     hud.setConnected(false);
     expect(root.title).toContain("offline");
   });
+
+  it("updates ACTING verb in-place without recreating the waveform DOM node", () => {
+    hud.apply(set({ state: "ACTING", label: "Watching screen…" }));
+    const waveBefore = root.querySelector(".wave");
+    hud.apply(set({ state: "ACTING", label: "Opening YouTube" }));
+    expect(root.querySelector(".wave")).toBe(waveBefore);
+    expect(root.querySelector(".verb")?.textContent).toBe("Opening YouTube");
+  });
+
+  it("preserves typed INTERACT input when an identical state update arrives", () => {
+    hud.apply(set({ state: "INTERACT", label: "Dot", message: "Ready" }));
+    const inp = root.querySelector<HTMLInputElement>(".i-input")!;
+    inp.value = "open safari";
+    hud.apply(set({ state: "INTERACT", label: "Dot", message: "Ready" }));
+    expect(root.querySelector<HTMLInputElement>(".i-input")?.value).toBe("open safari");
+  });
 });
 
 describe("HudSocket", () => {
