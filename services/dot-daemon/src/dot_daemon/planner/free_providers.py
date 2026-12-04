@@ -24,7 +24,15 @@ _SCHEMA_GUIDE = (
     '"photos.select_first"|"photos.share"|"click"|"double_click"|"right_click"|'
     '"type.text"|"key.press"|"scroll"|"wait"|"file.search"|"file.open"|"file.reveal"|'
     '"clipboard.read"|"clipboard.write"|"system.status"|"system.control"|'
-    '"system.open_settings"|"shell.exec", ...} | null}'
+    '"system.open_settings"|"shell.exec", '
+    '"app": str (for app.open, e.g. "Safari"), "url": str (for url.open), '
+    '"search_site": "youtube"|"google", "search_query": str (for web.search), '
+    '"element_id": int, "x_norm": int (0..1000), "y_norm": int (0..1000), '
+    '"text": str, "clear_before_typing": bool, "submit_after_typing": bool, '
+    '"key": str, "modifiers": [str], "scroll_dy": int, "wait_seconds": float, '
+    '"file_query": str, "file_path": str, "system_command": str, "system_value": int, '
+    '"share_method": str, "settings_pane": str, "shell_command": str, '
+    '"target_label": str, "require_confirmation": bool} | null}'
 )
 
 _VISION_HINTS = ("vl", "vision", "llava", "gemma3", "gemma-3", "gemma4", "gemma-4", "minicpm", "moondream", "pixtral", "4o", "scout", "maverick")
@@ -169,18 +177,72 @@ def supports_vision_name(model_name: str) -> bool:
     return any(h in low for h in _VISION_HINTS)
 
 
+def _normalize_step_plan_dict(data: Any) -> Any:
+    """Normalize common OpenAI-compatible LLM field aliases into canonical StepPlan fields."""
+    if not isinstance(data, dict):
+        return data
+    action = data.get("action")
+    if isinstance(action, dict):
+        # Flatten nested {"kind": ..., "args": {...}} if a model wrapped arguments
+        if isinstance(action.get("args"), dict):
+            merged = {**action["args"], **{k: v for k, v in action.items() if k != "args"}}
+            action = merged
+            data["action"] = action
+        kind = str(action.get("kind") or "")
+        if kind == "app.open" and not action.get("app"):
+            for alias in ("app_name", "application", "name", "target_app"):
+                if action.get(alias):
+                    action["app"] = action[alias]
+                    break
+        elif kind == "web.search":
+            if not action.get("search_query"):
+                for alias in ("query", "q", "term"):
+                    if action.get(alias):
+                        action["search_query"] = action[alias]
+                        break
+            if not action.get("search_site") and action.get("site"):
+                action["search_site"] = action["site"]
+        elif kind == "file.search" and not action.get("file_query"):
+            for alias in ("query", "filename", "name"):
+                if action.get(alias):
+                    action["file_query"] = action[alias]
+                    break
+        elif kind in {"file.open", "file.reveal"} and not action.get("file_path"):
+            for alias in ("path", "filepath"):
+                if action.get(alias):
+                    action["file_path"] = action[alias]
+                    break
+        elif kind == "system.control":
+            if not action.get("system_command") and action.get("command"):
+                action["system_command"] = action["command"]
+            if action.get("system_value") is None and action.get("value") is not None:
+                action["system_value"] = action["value"]
+        elif kind == "shell.exec" and not action.get("shell_command") and action.get("command"):
+            action["shell_command"] = action["command"]
+        elif kind == "photos.share" and not action.get("share_method") and action.get("method"):
+            action["share_method"] = action["method"]
+        elif kind == "system.open_settings" and not action.get("settings_pane") and action.get("pane"):
+            action["settings_pane"] = action["pane"]
+        elif kind in {"click", "double_click", "right_click"}:
+            if action.get("x_norm") is None and isinstance(action.get("x"), (int, float)) and 0 <= action["x"] <= 1000:
+                action["x_norm"] = int(round(action["x"]))
+            if action.get("y_norm") is None and isinstance(action.get("y"), (int, float)) and 0 <= action["y"] <= 1000:
+                action["y_norm"] = int(round(action["y"]))
+    return data
+
+
 def parse_step_plan_payload(raw: str) -> StepPlan:
     """Extract and validate a StepPlan JSON object even when wrapped in fences or <think> tags."""
     cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL | re.IGNORECASE).strip()
     if cleaned.startswith("```"):
         cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
     try:
-        return StepPlan.model_validate(json.loads(cleaned))
+        return StepPlan.model_validate(_normalize_step_plan_dict(json.loads(cleaned)))
     except Exception:
         start = cleaned.find("{")
         end = cleaned.rfind("}")
         if start != -1 and end > start:
-            return StepPlan.model_validate(json.loads(cleaned[start : end + 1]))
+            return StepPlan.model_validate(_normalize_step_plan_dict(json.loads(cleaned[start : end + 1])))
         raise
 
 

@@ -207,3 +207,42 @@ async def test_cascade_routes_text_steps_to_groq_fast_lane_and_vision_steps_to_g
     assert gem_calls == 1
     assert cascade.last_provider_used == "gemini:gemini-3.5-flash-lite"
     assert res_vis.action is not None and res_vis.action.kind == "click"
+
+
+def test_parse_step_plan_normalizes_openai_field_aliases():
+    from dot_daemon.planner.free_providers import parse_step_plan_payload
+
+    raw_app = '{"thought":"open safari","status":"done","hud_verb":"Opening Safari","action":{"kind":"app.open","app_name":"Safari"}}'
+    p1 = parse_step_plan_payload(raw_app)
+    assert p1.action is not None and p1.action.app == "Safari"
+
+    raw_nested = '{"thought":"search yt","status":"continue","hud_verb":"Searching","action":{"kind":"web.search","args":{"site":"youtube","query":"Godzilla"}}}'
+    p2 = parse_step_plan_payload(raw_nested)
+    assert p2.action is not None and p2.action.search_site == "youtube" and p2.action.search_query == "Godzilla"
+
+
+async def test_agent_loop_executes_action_attached_to_done_status():
+    from dot_daemon.planner.agent import AgentLoop
+    from dot_daemon.runtime import DotRuntime
+
+    adapter = NullAdapter()
+    rt = DotRuntime(adapter=adapter)
+
+    class OneShotDonePlanner:
+        name = "oneshot"
+
+        async def plan_step(self, goal, screen, history, ctx, admin_profile=""):
+            return StepPlan(
+                thought="Open YouTube directly",
+                status="done",
+                hud_verb="Opening YouTube",
+                spoken_summary="Opening YouTube.",
+                action=PlannedAction(kind="url.open", url="https://www.youtube.com"),
+            )
+
+    loop = AgentLoop(rt, OneShotDonePlanner(), step_settle_s=0.0, done_hold_s=0.0)
+    outcome = await loop.run_goal("open YouTube")
+    assert outcome == "done"
+    assert len(adapter.performed) == 1
+    assert adapter.performed[0].kind == "url.open"
+    assert adapter.performed[0].args["url"] == "https://www.youtube.com"

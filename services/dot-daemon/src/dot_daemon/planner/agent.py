@@ -244,6 +244,23 @@ class AgentLoop:
                 self.memory.add_note(plan.learned_preference)
 
             if plan.status == "done":
+                # Execute an accompanying single-shot action before declaring done!
+                if plan.action is not None:
+                    try:
+                        spec = resolve_planned_action(plan.action, screen, plan.hud_verb)
+                    except Exception as e:
+                        log.warning("invalid planned action on done step %s: %s", plan.action, e)
+                        history.append(f"invalid action ({e}) — retry with valid coordinates/args")
+                        continue
+                    await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
+                    res = await self.rt.router.execute(spec, keep_acting=True)
+                    log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
+                    history.append(f"{plan.hud_verb} [{spec.kind}] -> {res.status} ({(res.detail or '')[:240]})")
+                    if res.status in {"denied", "aborted"}:
+                        log.info("goal stopped because step %d returned %s", step_idx, res.status)
+                        return res.status
+                    if res.status == "error":
+                        continue
                 summary_note = plan.spoken_summary or plan.detail_message or plan.hud_verb
                 self.conversation_context.append(f"Admin: {goal} -> Done ({summary_note[:100]})")
                 self.conversation_context = self.conversation_context[-8:]

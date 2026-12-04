@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 # Require greeting + "Dot" so everyday English words ("dot com", "polka dot") never wake Dot.
 _WAKE_PREFIX_RE = re.compile(
     r"^(?:hey|hi|hello|okay|ok|yo|suno|अरे|हे|सुनो)\s+"
-    r"(?:dot|dott|daat|डॉट)[\s,.:;!?।-]*",
+    r"(?:dot|dott|daat|dart|dort|डॉट)[\s,.:;!?।-]*",
     re.IGNORECASE,
 )
 _WAKE_ANYWHERE_RE = re.compile(
