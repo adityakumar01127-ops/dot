@@ -1,0 +1,65 @@
+"""Linux adapter (Public Beta): xdg-open URL/web/app launch & basic window info."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import time
+import urllib.parse
+
+from ..safety.tiers import ActionSpec
+from .base import ScreenState, UINode, WindowInfo
+
+
+class LinuxAdapter:  # pragma: no cover - exercised on Linux
+    name = "linux"
+
+    def permissions(self) -> dict[str, bool]:
+        return {"accessibility": True}
+
+    def active_window(self) -> WindowInfo:
+        if shutil.which("xdotool"):
+            r = subprocess.run(["xdotool", "getactivewindow", "getwindowname"], capture_output=True, text=True, timeout=2, check=False)
+            if r.returncode == 0 and r.stdout.strip():
+                return WindowInfo(app_name=None, pid=None, title=r.stdout.strip())
+        return WindowInfo(app_name=None, pid=None, title=None)
+
+    def inspect_tree(self, max_depth: int = 3) -> UINode:
+        return UINode(role="Window", title=self.active_window().title)
+
+    def observe_screen(self, include_screenshot: bool = True) -> ScreenState:
+        return ScreenState(window=self.active_window(), screen_width=1920, screen_height=1080)
+
+    def perform(self, action: ActionSpec) -> str:
+        if action.args.get("dry_run"):
+            return f"dry-run ok: {action.kind}"
+        k = action.kind
+        a = action.args
+        if k == "window.active":
+            return str(self.active_window().title or "unknown")
+        if k == "url.open":
+            url = str(a.get("url", "")).strip()
+            if not url.startswith(("http://", "https://")):
+                raise ValueError("url.open requires http(s) URL")
+            subprocess.Popen(["xdg-open", url])
+            return f"opened {url}"
+        if k == "web.search":
+            site = str(a.get("site", "youtube")).strip().lower()
+            query = str(a.get("query", "")).strip()
+            if not query:
+                raise ValueError("web.search requires query")
+            q = urllib.parse.quote_plus(query)
+            url = f"https://www.google.com/search?q={q}" if "google" in site else f"https://www.youtube.com/results?search_query={q}"
+            subprocess.Popen(["xdg-open", url])
+            return f"searched {query!r} on {site}"
+        if k == "app.open":
+            app = str(a.get("app", "")).strip()
+            if not app:
+                raise ValueError("app.open requires a plain application name")
+            cmd = [app.lower()] if shutil.which(app.lower()) else ["xdg-open", app]
+            subprocess.Popen(cmd)
+            return f"opened {app}"
+        if k == "wait":
+            secs = max(0.1, min(float(a.get("seconds", 1.0)), 5.0))
+            time.sleep(secs)
+            return f"waited {secs:.1f}s"
+        raise NotImplementedError(f"{k} is in progress for Linux beta (full AT-SPI input coming soon)")

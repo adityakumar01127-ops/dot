@@ -1,8 +1,12 @@
-"""Windows adapter (Phase 1 stub): foreground window via ctypes, UIA tree TBD."""
+"""Windows adapter (Public Beta): foreground window via ctypes, app/URL/web launch, clipboard."""
 from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+import os
+import subprocess
+import time
+import urllib.parse
 
 from ..safety.tiers import ActionSpec
 from .base import ScreenState, UINode, WindowInfo
@@ -28,9 +32,41 @@ class WindowsAdapter:  # pragma: no cover - exercised only on Windows
         return UINode(role="Window", title=self.active_window().title)
 
     def observe_screen(self, include_screenshot: bool = True) -> ScreenState:
-        return ScreenState(window=self.active_window(), screen_width=1920, screen_height=1080)
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        sw = int(user32.GetSystemMetrics(0)) or 1920
+        sh = int(user32.GetSystemMetrics(1)) or 1080
+        return ScreenState(window=self.active_window(), screen_width=sw, screen_height=sh)
 
     def perform(self, action: ActionSpec) -> str:
-        if action.kind == "window.active":
+        if action.args.get("dry_run"):
+            return f"dry-run ok: {action.kind}"
+        k = action.kind
+        a = action.args
+        if k == "window.active":
             return str(self.active_window().title)
-        raise NotImplementedError(f"{action.kind} not implemented in Phase 1")
+        if k == "url.open":
+            url = str(a.get("url", "")).strip()
+            if not url.startswith(("http://", "https://")):
+                raise ValueError("url.open requires http(s) URL")
+            os.startfile(url)  # type: ignore[attr-defined]
+            return f"opened {url}"
+        if k == "web.search":
+            site = str(a.get("site", "youtube")).strip().lower()
+            query = str(a.get("query", "")).strip()
+            if not query:
+                raise ValueError("web.search requires query")
+            q = urllib.parse.quote_plus(query)
+            url = f"https://www.google.com/search?q={q}" if "google" in site else f"https://www.youtube.com/results?search_query={q}"
+            os.startfile(url)  # type: ignore[attr-defined]
+            return f"searched {query!r} on {site}"
+        if k == "app.open":
+            app = str(a.get("app", "")).strip()
+            if not app:
+                raise ValueError("app.open requires a plain application name")
+            subprocess.Popen(["cmd", "/c", "start", "", app], shell=False)
+            return f"opened {app}"
+        if k == "wait":
+            secs = max(0.1, min(float(a.get("seconds", 1.0)), 5.0))
+            time.sleep(secs)
+            return f"waited {secs:.1f}s"
+        raise NotImplementedError(f"{k} is in progress for Windows beta (full UIA input coming soon)")

@@ -14,6 +14,10 @@ def default_adapter() -> OSAdapter:
         from .windows import WindowsAdapter
 
         return WindowsAdapter()
+    if sys.platform.startswith("linux"):
+        from .linux import LinuxAdapter
+
+        return LinuxAdapter()
     return NullAdapter()
 
 

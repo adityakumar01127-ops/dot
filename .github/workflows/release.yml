@@ -1,0 +1,79 @@
+name: Release Multi-Platform Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-dot-hud:
+    name: Build Dot HUD (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon (aarch64)
+            os: macos-14
+            args: "--target aarch64-apple-darwin"
+          - label: macOS Intel (x86_64)
+            os: macos-13
+            args: "--target x86_64-apple-darwin"
+          - label: Windows (x86_64)
+            os: windows-latest
+            args: ""
+          - label: Linux (x86_64)
+            os: ubuntu-22.04
+            args: ""
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-14' && 'aarch64-apple-darwin' || matrix.os == 'macos-13' && 'x86_64-apple-darwin' || '' }}
+
+      - name: Install Linux Tauri build dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install JS workspace dependencies
+        run: npm ci
+
+      - name: Build Tauri v2 bundle
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/dot-hud
+          tagName: ${{ github.ref_name }}
+          releaseName: "Dot ${{ github.ref_name }}"
+          releaseBody: |
+            ## Dot Autonomous OS Agent — ${{ github.ref_name }}
+
+            ### Downloads by Device
+            - **macOS (Apple Silicon M1–M5):** `.dmg` (`aarch64`)
+            - **macOS (Intel):** `.dmg` (`x86_64`)
+            - **Windows 10/11 (x64):** `.exe` (NSIS) or `.msi`
+            - **Linux (x64):** `.AppImage` or `.deb`
+
+            ### Quick Activation
+            After installing the HUD, run the device-aware daemon installer:
+            - **macOS / Linux:** `curl -fsSL https://raw.githubusercontent.com/adityakumar01127-ops/dot/main/scripts/install.sh | bash`
+            - **Windows (PowerShell):** `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1`
+
+            See [docs/INSTALL_AND_ACTIVATION.md](https://github.com/adityakumar01127-ops/dot/blob/main/docs/INSTALL_AND_ACTIVATION.md) for full activation, free AI keys, OS permissions, and Admin voiceprint enrollment.
+          releaseDraft: true
+          prerelease: true
+          args: ${{ matrix.args }}
