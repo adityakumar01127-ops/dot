@@ -163,12 +163,12 @@ const DEVICES: Record<DeviceId, DeviceConfig> = {
         assetMatch: /aarch64\.dmg$/i,
       },
     ],
-    commandLabel: "Build & install Dot on your iPhone (macOS + Xcode 15+):",
-    command: `git clone https://github.com/${REPO}.git && cd dot/apps/dot-ios && xcodegen generate && open DotIOS.xcodeproj`,
+    commandLabel: "Build & install Dot on your iPhone (Zero dependencies — just Xcode):",
+    command: `git clone https://github.com/${REPO}.git && open dot/apps/dot-ios/DotIOS.swiftpm`,
     steps: [
-      "Open DotIOS.xcodeproj in Xcode, select your Apple Team for signing, and press Run (Cmd+R) to install on your iPhone (or upload to TestFlight).",
-      "Say 'Hey Siri, Ask Dot' or map the 'Ask Dot' App Intent to your iPhone Action Button — live status appears in your Dynamic Island!",
-      "Or tap Share (↑) → 'Add to Home Screen' in iPhone Safari to pin this portal as a 1-tap web app.",
+      "Run the command above to open DotIOS.swiftpm directly in Xcode (no Homebrew or extra tools needed).",
+      "Select your Apple ID (free Personal Team) under Signing & Capabilities, connect your iPhone, and press Run (Cmd+R).",
+      "Say 'Hey Siri, Ask Dot' or map the 'Ask Dot' App Intent to your iPhone Action Button!",
     ],
   },
 };

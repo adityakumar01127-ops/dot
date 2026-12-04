@@ -6,14 +6,12 @@ Native SwiftUI iOS 17+ companion for **Dot** built strictly within Apple's platf
 - **Siri & iPhone Action Button (`AskDotIntent.swift`):** Say *"Hey Siri, Ask Dot"* or map **Ask Dot** to the iPhone Action Button via Apple Shortcuts.
 - **Direct Media Playback & Tier 2 Safety Gate (`DotCommandEngine.swift`, `DotSafetyGate.swift`):** Resolves natural commands like *"Watch MrBeast recent video"* straight to YouTube in ~1s and enforces deterministic Tier 2 confirmation before any destructive/send/post action.
 
-## Build & Install on Your iPhone (Xcode)
+## Build & Install on Your iPhone (Zero Dependencies — Just Xcode!)
 
 ```zsh
-cd apps/dot-ios
-brew install xcodegen   # once
-xcodegen generate
-open DotIOS.xcodeproj
+open ~/dot/apps/dot-ios/DotIOS.swiftpm
 ```
 
-1. Select your Apple Team under **Signing & Capabilities** for both `DotIOS` and `DotLiveActivityExtension`.
-2. Connect your iPhone and press **Run (`Cmd+R`)** — or archive to **TestFlight** for public iOS beta testers.
+1. Xcode opens **Dot** directly (no Homebrew or `xcodegen` required).
+2. Select your Apple ID (**Personal Team**) under **Signing & Capabilities**.
+3. Connect your iPhone and press **Run (`Cmd+R`)**!
