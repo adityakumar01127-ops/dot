@@ -325,3 +325,11 @@ async def test_agent_loop_breaks_jittery_near_duplicate_click_loop():
     outcome = await loop.run_goal("open whatsapp business")
     assert outcome == "interact_open"
     assert calls == 3
+
+
+def test_network_unreachable_classified_as_transient():
+    from dot_daemon.planner.free_providers import classify_provider_error
+
+    kind, cd = classify_provider_error(OSError("[Errno 51] Network is unreachable"))
+    assert kind == "transient"
+    assert cd >= 30.0

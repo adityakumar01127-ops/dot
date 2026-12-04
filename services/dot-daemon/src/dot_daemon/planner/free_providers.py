@@ -167,6 +167,7 @@ def classify_provider_error(exc: Exception) -> tuple[str, float]:
         "500", "502", "503", "504", "deadline_exceeded", "unavailable",
         "overloaded", "timeout", "timed out", "disconnected", "connection",
         "remoteprotocol", "connecterror", "readerror", "service",
+        "network", "unreachable", "errno 51", "errno 65", "nodename",
     )):
         return "transient", 45.0
     return "fatal", 0.0
