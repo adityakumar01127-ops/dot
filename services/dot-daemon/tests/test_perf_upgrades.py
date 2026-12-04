@@ -333,3 +333,24 @@ def test_network_unreachable_classified_as_transient():
     kind, cd = classify_provider_error(OSError("[Errno 51] Network is unreachable"))
     assert kind == "transient"
     assert cd >= 30.0
+
+
+def test_media_play_fast_lane_tier_and_youtube_extractor():
+    from dot_daemon.os_control.media import extract_first_youtube_video
+    from dot_daemon.planner.free_providers import parse_step_plan_payload
+    from dot_daemon.planner.providers import _prefers_text_fast_lane
+    from dot_daemon.safety.tiers import ActionSpec, Tier, classify
+
+    assert _prefers_text_fast_lane("I want to watch MrBeast recent video", has_image=True, history=[]) is True
+    assert _prefers_text_fast_lane("Play the first video here", has_image=True, history=[]) is False
+    assert classify(ActionSpec(kind="media.play", args={"query": "MrBeast", "sort_recent": True})) == Tier.T1
+
+    p = parse_step_plan_payload(
+        '{"thought":"play latest","status":"done","hud_verb":"Playing MrBeast","action":{"kind":"media.play","query":"MrBeast","recent":true}}'
+    )
+    assert p.action is not None and p.action.search_query == "MrBeast" and p.action.sort_recent is True
+
+    sample_html = '{"videoRenderer":{"videoId":"dQw4w9WgXcQ","thumbnail":{},"title":{"runs":[{"text":"MrBeast Latest Challenge"}]}}}'
+    vid, title = extract_first_youtube_video(sample_html)
+    assert vid == "dQw4w9WgXcQ"
+    assert title == "MrBeast Latest Challenge"

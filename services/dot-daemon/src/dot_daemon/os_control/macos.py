@@ -506,6 +506,16 @@ class MacOSAdapter:
             subprocess.run(["open", url], check=True, timeout=10)
             time.sleep(1.5)
             return f"searched {query!r} on {site}"
+        if k == "media.play":
+            from .media import resolve_youtube_watch_url
+
+            query = str(a.get("query", "")).strip()
+            if not query:
+                raise ValueError("media.play requires query")
+            sort_recent = bool(a.get("sort_recent", False))
+            watch_url, title = resolve_youtube_watch_url(query, sort_recent=sort_recent)
+            subprocess.run(["open", watch_url], check=True, timeout=10)
+            return f"playing {title!r} ({watch_url})" if title else f"opened {watch_url}"
         if k == "browser.play_first":
             return self._browser_play_first()
         if k == "photos.select_first":

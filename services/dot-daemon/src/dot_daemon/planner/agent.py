@@ -62,6 +62,10 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
     elif k == "web.search":
         args["site"] = (planned.search_site or "youtube").strip()
         args["query"] = (planned.search_query or planned.text or "").strip()
+    elif k == "media.play":
+        args["site"] = (planned.search_site or "youtube").strip()
+        args["query"] = (planned.search_query or planned.text or "").strip()
+        args["sort_recent"] = bool(planned.sort_recent)
     elif k == "photos.share":
         args["method"] = (planned.share_method or "airdrop").strip()
     elif k == "system.open_settings":

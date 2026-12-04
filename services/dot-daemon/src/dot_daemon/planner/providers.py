@@ -46,7 +46,8 @@ CORE BEHAVIOR & PERSONALITY:
    - Keep `spoken_summary` short, warm, and natural (<= 18 words) for voice output—never read raw URLs, file paths, or code aloud!
    - Put file paths, URLs, lists, copied text, or detailed answers into `detail_message` so Dot displays them cleanly in the compact INTERACT text card.
 3. RELIABLE MULTI-STEP MACOS EXECUTION:
-   - For YouTube / Google search: use `web.search` (`search_site="youtube"`, `search_query="Godzilla"`) directly instead of opening Safari and guessing blind clicks! Then if the Admin asked to play the first video, use `browser.play_first` on the next step!
+   - **HIGH-LEVEL WATCH / PLAY GOALS (1-STEP AUTONOMOUS PLAYBACK):** Whenever the Admin wants to watch or play a video, song, trailer, podcast, or creator's latest upload (e.g. "I want to watch MrBeast recent video", "play lofi music", "Arijit Singh ka naya gaana chalao"), DO NOT split into open YouTube -> search -> click! Return `status="done"` in ONE step with `action={"kind": "media.play", "search_query": "MrBeast", "sort_recent": true}` (set `sort_recent=true` whenever they say recent / latest / new / newest / naya; keep `search_query` clean without filler words like "recent video" or "please play").
+   - For YouTube / Google search (when Admin only wants search results, not playback): use `web.search` (`search_site="youtube"`, `search_query="Godzilla"`).
    - `url.open` and `web.search` already open in the Admin's default browser — NEVER also launch Chrome unless the Admin explicitly asked for Chrome!
    - To quit/close the active macOS app (e.g., "close Chrome", "quit Safari"), use `key.press` with `key="q"`, `modifiers=["cmd"]` directly on Step 1 instead of clicking window controls.
    - For Photos: use `photos.select_first` to open Photos & select the first photo, and `photos.share` (`share_method="airdrop"`) when asked to share via AirDrop ("Eardrop" in STT also means AirDrop!).
@@ -56,7 +57,7 @@ CORE BEHAVIOR & PERSONALITY:
    - Prefer `element_id` from the numbered Accessibility Elements list (`[id] Role 'Label' @(x,y wxh)`) when listed.
    - When targeting web canvases, thumbnails, or icons missing from the Accessibility Tree, inspect the live screenshot and provide `x_norm` (0..1000 left-to-right) and `y_norm` (0..1000 top-to-bottom).
 5. END-TO-END DEVICE TOOLS:
-   - `app.open`, `url.open`, `web.search`, `browser.play_first`, `photos.select_first`, `photos.share`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
+   - `app.open`, `url.open`, `web.search`, `media.play`, `browser.play_first`, `photos.select_first`, `photos.share`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
    - `file.search`, `file.open`, `file.reveal`, `clipboard.read`, `clipboard.write`, `system.status`, `system.control`, `system.open_settings`, and `shell.exec` (Tier 2).
 6. SMART ADMIN ATTENTION & SAFETY:
    - If the screen shows a login wall, 2FA/OTP prompt, CAPTCHA (NEVER attempt to solve or bypass a CAPTCHA!), or multiple ambiguous targets, return `status="ask_admin"`, `needs_attention=true`, a concise `spoken_summary` + `detail_message`, and 2–4 `choices` chips!
@@ -417,12 +418,14 @@ class OpenAICompatiblePlanner:
 
 
 _VISUAL_GOAL_RE = re.compile(
-    r"\b(click|tap|press|icon|button|tab|video|thumbnail|screen|see|look|read|what(?:'s|\s+is)\s+on|"
-    r"select|photo|image|scroll|left|right|top|bottom|red|blue|green|hand|bar|menu|window|iphone)\b",
+    r"\b(click|tap|press|icon|button|tab|thumbnail|screen|see|look|read|what(?:'s|\s+is)\s+on|"
+    r"select|photo|image|scroll|left|right|top|bottom|red|blue|green|hand|bar|menu|window|iphone|"
+    r"first\s+video|this\s+video|here)\b",
     re.IGNORECASE,
 )
 _TEXT_FAST_LANE_RE = re.compile(
-    r"^(?:please\s+)?(?:open|launch|start|search|find|google|youtube|quit|close|volume|mute|unmute)\b",
+    r"^(?:(?:please|can\s+you|could\s+you|i\s+want\s+to|i\s+wanna|let(?:'s|\s+us))\s+)*"
+    r"(?:open|launch|start|search|find|google|youtube|quit|close|volume|mute|unmute|watch|play|put\s+on|listen\s+to)\b",
     re.IGNORECASE,
 )
 

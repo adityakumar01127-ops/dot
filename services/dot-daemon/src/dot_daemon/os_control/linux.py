@@ -51,6 +51,15 @@ class LinuxAdapter:  # pragma: no cover - exercised on Linux
             url = f"https://www.google.com/search?q={q}" if "google" in site else f"https://www.youtube.com/results?search_query={q}"
             subprocess.Popen(["xdg-open", url])
             return f"searched {query!r} on {site}"
+        if k == "media.play":
+            from .media import resolve_youtube_watch_url
+
+            query = str(a.get("query", "")).strip()
+            if not query:
+                raise ValueError("media.play requires query")
+            watch_url, title = resolve_youtube_watch_url(query, sort_recent=bool(a.get("sort_recent", False)))
+            subprocess.Popen(["xdg-open", watch_url])
+            return f"playing {title!r} ({watch_url})" if title else f"opened {watch_url}"
         if k == "app.open":
             app = str(a.get("app", "")).strip()
             if not app:

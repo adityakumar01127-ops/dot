@@ -10,6 +10,7 @@ ActionKind = Literal[
     "app.open",
     "url.open",
     "web.search",
+    "media.play",
     "browser.play_first",
     "photos.select_first",
     "photos.share",
@@ -39,8 +40,12 @@ class PlannedAction(BaseModel):
         description="Application name for app.open (e.g. 'YouTube', 'Photos', 'Spotify', 'Safari'). Prefer app.open over url.open unless a web URL is explicitly needed.",
     )
     url: Optional[str] = Field(default=None, description="https:// URL for url.open.")
-    search_site: Optional[str] = Field(default=None, description="Site for web.search: 'youtube' or 'google'.")
-    search_query: Optional[str] = Field(default=None, description="Search query for web.search (e.g. 'Godzilla').")
+    search_site: Optional[str] = Field(default=None, description="Site for web.search / media.play: 'youtube' or 'google'.")
+    search_query: Optional[str] = Field(default=None, description="Search query for web.search or media.play (e.g. 'MrBeast', 'Godzilla').")
+    sort_recent: Optional[bool] = Field(
+        default=False,
+        description="For media.play: set true when the Admin asks for the recent/latest/new/newest video or upload.",
+    )
     share_method: Optional[str] = Field(default=None, description="Share destination for photos.share (e.g. 'airdrop', 'messages').")
     settings_pane: Optional[str] = Field(default=None, description="For system.open_settings: 'screen_recording', 'accessibility', or 'microphone'.")
     element_id: Optional[int] = Field(

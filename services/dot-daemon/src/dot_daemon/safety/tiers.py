@@ -22,7 +22,7 @@ TIER0_KINDS = frozenset({
     "window.active", "wait", "file.search", "clipboard.read", "system.status",
 })
 TIER1_KINDS = frozenset({
-    "type.text", "app.open", "url.open", "web.search", "click", "double_click", "right_click",
+    "type.text", "app.open", "url.open", "web.search", "media.play", "click", "double_click", "right_click",
     "key.press", "file.open", "file.reveal", "clipboard.write", "system.control",
     "system.open_settings", "browser.play_first", "photos.select_first", "photos.share",
 })
