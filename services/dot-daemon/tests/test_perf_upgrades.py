@@ -286,3 +286,42 @@ async def test_agent_loop_breaks_identical_repeat_action_loop():
     outcome = await loop.run_goal("play the first video")
     assert outcome == "interact_open"
     assert calls == 3  # stopped cleanly at 3 instead of burning all 8 steps
+
+
+def test_text_fast_lane_heuristic_preserves_vision_for_visual_goals():
+    from dot_daemon.planner.providers import _prefers_text_fast_lane
+
+    assert _prefers_text_fast_lane("Open Safari", has_image=True, history=[]) is True
+    assert _prefers_text_fast_lane("Search Godzilla on YouTube", has_image=True, history=[]) is True
+    assert _prefers_text_fast_lane("Click the red button", has_image=True, history=[]) is False
+    assert _prefers_text_fast_lane("Open WhatsApp on iPhone", has_image=True, history=[]) is False
+    assert _prefers_text_fast_lane("Open Safari", has_image=True, history=["step 1 done"]) is False
+
+
+async def test_agent_loop_breaks_jittery_near_duplicate_click_loop():
+    from dot_daemon.planner.agent import AgentLoop
+    from dot_daemon.runtime import DotRuntime
+
+    adapter = NullAdapter()
+    rt = DotRuntime(adapter=adapter)
+    coords = [(243, 823), (243, 823), (240, 820), (241, 821)]
+    calls = 0
+
+    class JitterClickPlanner:
+        name = "jitter"
+
+        async def plan_step(self, goal, screen, history, ctx, admin_profile=""):
+            nonlocal calls
+            xn, yn = coords[min(calls, len(coords) - 1)]
+            calls += 1
+            return StepPlan(
+                thought="click search bar",
+                status="continue",
+                hud_verb="Searching",
+                action=PlannedAction(kind="click", x_norm=xn, y_norm=yn),
+            )
+
+    loop = AgentLoop(rt, JitterClickPlanner(), step_settle_s=0.0, done_hold_s=0.0)
+    outcome = await loop.run_goal("open whatsapp business")
+    assert outcome == "interact_open"
+    assert calls == 3

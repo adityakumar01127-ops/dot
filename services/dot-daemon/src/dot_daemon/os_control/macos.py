@@ -365,7 +365,7 @@ class MacOSAdapter:
             if r.returncode != 0 or not path.exists() or path.stat().st_size < 512:
                 return None, "Screen Recording permission missing (System Settings > Privacy & Security > Screen Recording)"
             subprocess.run(
-                ["/usr/bin/sips", "-Z", "1440", "-s", "formatOptions", "72", str(path)],
+                ["/usr/bin/sips", "-Z", "1280", "-s", "formatOptions", "62", str(path)],
                 capture_output=True, timeout=4, check=False,
             )
             return base64.b64encode(path.read_bytes()).decode("ascii"), None

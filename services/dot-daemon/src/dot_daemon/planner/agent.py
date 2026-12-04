@@ -295,7 +295,12 @@ class AgentLoop:
                 log.info("goal stopped because step %d returned %s", step_idx, res.status)
                 return res.status
 
-            sig = (spec.kind, str(sorted(spec.args.items())), (res.detail or "")[:120])
+            # Bucket click coordinates to a 24px grid so jittery retries (e.g. @(357,787) vs @(353,784)) still break loops
+            if spec.kind in {"click", "double_click", "right_click"} and "x" in spec.args and "y" in spec.args:
+                norm_args = f"grid=({int(spec.args['x']) // 24},{int(spec.args['y']) // 24})"
+                sig = (spec.kind, norm_args, "")
+            else:
+                sig = (spec.kind, str(sorted(spec.args.items())), (res.detail or "")[:120])
             if sig == last_action_sig:
                 repeat_count += 1
                 if repeat_count >= 2:

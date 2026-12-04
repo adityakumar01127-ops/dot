@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import threading
 import time
 from typing import Any, Optional, Protocol
@@ -135,7 +136,7 @@ class GeminiPlanner:
         self,
         model: Optional[str] = None,
         api_key: Optional[str] = None,
-        max_models_per_call: int = 3,
+        max_models_per_call: int = 2,
     ) -> None:
         self._explicit_model = model
         self._explicit_key = api_key
@@ -202,7 +203,7 @@ class GeminiPlanner:
 
             client = genai.Client(
                 api_key=key,
-                http_options={"timeout": 5500, "retry_options": {"attempts": 1}},
+                http_options={"timeout": 8500, "retry_options": {"attempts": 1}},
             )
             self._clients[key] = client
         return client
@@ -324,7 +325,7 @@ def _get_shared_http_client() -> Any:
     client = _LOOP_HTTP_CLIENTS.get(loop)
     if client is None or getattr(client, "is_closed", False):
         client = httpx.AsyncClient(
-            timeout=20.0,
+            timeout=httpx.Timeout(14.0, connect=4.0),
             limits=httpx.Limits(max_keepalive_connections=12, max_connections=24),
         )
         _LOOP_HTTP_CLIENTS[loop] = client
@@ -413,6 +414,29 @@ class OpenAICompatiblePlanner:
         raise RuntimeError(f"{self.provider_label} ({self.model}) failed after retry")
 
 
+_VISUAL_GOAL_RE = re.compile(
+    r"\b(click|tap|press|icon|button|tab|video|thumbnail|screen|see|look|read|what(?:'s|\s+is)\s+on|"
+    r"select|photo|image|scroll|left|right|top|bottom|red|blue|green|hand|bar|menu|window|iphone)\b",
+    re.IGNORECASE,
+)
+_TEXT_FAST_LANE_RE = re.compile(
+    r"^(?:please\s+)?(?:open|launch|start|search|find|google|youtube|quit|close|volume|mute|unmute)\b",
+    re.IGNORECASE,
+)
+
+
+def _prefers_text_fast_lane(goal: str, has_image: bool, history: list[str]) -> bool:
+    """Use sub-second Groq/Cerebras for non-visual Step-1 OS/app/web commands even when Screen Recording is ON."""
+    if not has_image:
+        return True
+    if history:
+        return False
+    g = goal.strip()
+    if _VISUAL_GOAL_RE.search(g):
+        return False
+    return bool(_TEXT_FAST_LANE_RE.match(g))
+
+
 class FreeCascadePlanner:
     """Unified zero-limit failover planner: Gemini/Gemma4 -> Free Clouds -> Local AI -> Deterministic Skills."""
 
@@ -477,9 +501,9 @@ class FreeCascadePlanner:
         cloud_eps = configured_free_cloud_endpoints()
         tried_keys: set[str] = set()
 
-        # 0. Fast-lane for text/AX-only steps (no screenshot): Groq/Cerebras respond in ~300-600 ms
-        #    and preserve Gemini free-tier quota for multimodal vision steps!
-        if not has_image:
+        # 0. Fast-lane for text/AX-only steps (or clear non-visual Step-1 OS commands):
+        #    Groq/Cerebras respond in ~600-900 ms and save Gemini vision quota for visual steps!
+        if _prefers_text_fast_lane(goal, has_image, history):
             for ep in cloud_eps:
                 if ep.provider_id not in {"groq", "cerebras"}:
                     continue
