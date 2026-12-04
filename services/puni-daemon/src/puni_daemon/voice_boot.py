@@ -70,16 +70,16 @@ async def start_voice(rt: PuniRuntime) -> asyncio.Task:
 
     rt.barge_in.wake_on_any_speech = False
 
-    engine = os.environ.get("PUNI_STT", "faster-whisper")
-    model = os.environ.get("PUNI_STT_MODEL", "large-v3-turbo")
+    engine = os.environ.get("PUNI_STT", "auto")
+    model = os.environ.get("PUNI_STT_MODEL", "mlx-community/whisper-large-v3-turbo-q4")
     log.info(
         "loading VAD + multilingual STT (%s/%s) | voice_enrolled=%s…",
         engine, model, vault.is_voice_enrolled,
     )
     prob, stt = await asyncio.to_thread(lambda: (SileroProbability(), make_stt(engine, model)))
-    log.info("VAD + STT (%s/%s) ready; opening microphone", engine, model)
+    log.info("VAD + STT (%s/%s) ready; opening microphone", getattr(stt, "name", engine), model)
 
-    vad_gate = VadGate(start_threshold=0.35, end_threshold=0.18, hangover_ms=750)
+    vad_gate = VadGate(start_threshold=0.45, end_threshold=0.28, hangover_ms=650, min_speech_ms=80)
     mic = MicSource()
 
     # Bind pipeline + router so router inspects exact utterance samples for WeSpeaker biometrics

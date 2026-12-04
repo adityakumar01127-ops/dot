@@ -193,3 +193,32 @@ def test_new_device_tools_tier_classification():
     assert classify(s_search) is Tier.T0
     assert classify(s_vol) is Tier.T1
     assert classify(s_shell) is Tier.T2
+
+
+def test_whisper_hallucination_and_vad_onset_filters():
+    from puni_daemon.audio.stt import clean_whisper_output
+    from puni_daemon.audio.vad import VadGate
+
+    # Collapse repetitive loop + reject phantom "Thank you." silence on low confidence
+    assert clean_whisper_output("Hey, hey, hey, hey, hey, hey, hey, hey, hey, hey", 0.7, 3.0) == ""
+    assert clean_whisper_output("Thank you.", 0.35, 1.5) == ""
+    assert clean_whisper_output("Hey Puni, Photos kholo", 0.85, 1.8) == "Hey Puni, Photos kholo"
+
+    # min_speech_ms=80 rejects single-frame 20ms clicks while firing cleanly at 80ms
+    g = VadGate(start_threshold=0.45, end_threshold=0.28, hangover_ms=650, min_speech_ms=80)
+    assert g.process(0.8) is None
+    assert g.process(0.1) is None  # click ended -> reset
+    for _ in range(3):
+        assert g.process(0.8) is None
+    assert g.process(0.8) == "speech_start"
+
+
+def test_gemini_planner_failover_cooldown():
+    from puni_daemon.planner.providers import GeminiPlanner
+
+    p = GeminiPlanner(model="gemini-4-hydrogen", api_key="test")
+    assert p._candidate_models()[0] == "gemini-4-hydrogen"
+    p._cooldown_until["gemini-4-hydrogen"] = 1e12
+    cands = p._candidate_models()
+    assert cands[0] == "gemini-3.5-flash-lite"
+    assert "gemini-4-hydrogen" not in cands

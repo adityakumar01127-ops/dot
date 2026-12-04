@@ -11,6 +11,7 @@ from ..os_control.base import ScreenState, UIElement
 from ..runtime import PuniRuntime
 from ..safety.tiers import ActionSpec
 from ..security.memory import AdminBehaviorStore
+from ..trace import log_trace
 from .providers import PlannerConfigError, PlannerProvider
 from .schema import PlannedAction, StepPlan
 
@@ -198,6 +199,20 @@ class AgentLoop:
                 "step %d/%d status=%s verb=%r thought=%r action=%s",
                 step_idx, self.max_steps, plan.status, plan.hud_verb, plan.thought, plan.action,
             )
+            log_trace(
+                "agent_step",
+                step=step_idx,
+                goal=goal,
+                active_app=screen.window.app_name,
+                ax_count=len(screen.elements),
+                has_screenshot=bool(screen.screenshot_jpeg_b64),
+                screenshot_error=screen.screenshot_error,
+                status=plan.status,
+                verb=plan.hud_verb,
+                thought=plan.thought,
+                spoken_summary=plan.spoken_summary,
+                action=plan.action.model_dump(exclude_none=True) if plan.action else None,
+            )
 
             if plan.learned_preference and self.memory is not None:
                 self.memory.add_note(plan.learned_preference)
@@ -228,6 +243,7 @@ class AgentLoop:
 
             await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
             res = await self.rt.router.execute(spec, keep_acting=True)
+            log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
             history.append(f"{plan.hud_verb} [{spec.kind}] -> {res.status} ({(res.detail or '')[:240]})")
 
             if res.status in {"denied", "aborted"}:

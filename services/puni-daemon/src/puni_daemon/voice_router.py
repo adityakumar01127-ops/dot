@@ -25,6 +25,7 @@ from .security.memory import AdminBehaviorStore
 from .security.speaker_id import AdminAuthGate, SpeakerCheck
 from .security.touch_id import verify_device_owner
 from .security.vault import AdminVault
+from .trace import log_trace
 
 log = logging.getLogger(__name__)
 
@@ -328,10 +329,21 @@ class VoiceIntentRouter:
         woke, command = extract_wake_command(clean)
         if self.require_wake_when_dormant and not woke and not self.in_followup_window:
             log.info("ignoring ambient speech while DORMANT (no wake phrase): %r", clean)
+            log_trace("voice_ignored_no_wake", raw=text, clean=clean, conf=confidence, state=self.rt.hud.state)
             return
 
         # 4. Deterministic Admin Speaker Biometric Gate (enforced BEFORE any LLM or OS call!)
         chk = await self._check_speaker()
+        log_trace(
+            "voice_turn",
+            raw=text,
+            clean=clean,
+            conf=confidence,
+            woke=woke,
+            in_followup=self.in_followup_window,
+            speaker_band=chk.band,
+            speaker_score=round(chk.score, 4),
+        )
         if chk.band == "stranger":
             log.warning("SILENT SHIELD: blocked non-admin voice (score=%.3f): %r", chk.score, clean)
             if self.vault is not None:

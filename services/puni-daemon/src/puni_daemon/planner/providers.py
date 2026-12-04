@@ -7,9 +7,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from typing import Optional, Protocol
 
 from ..os_control.base import ScreenState
+from ..trace import log_trace
 from .schema import StepPlan, inline_json_schema
 
 log = logging.getLogger(__name__)
@@ -86,13 +88,27 @@ def build_step_prompt(
     )
 
 
+FALLBACK_GEMINI_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-4-hydrogen",
+)
+
+
 class GeminiPlanner:
     name = "gemini"
 
     def __init__(self, model: Optional[str] = None, api_key: Optional[str] = None) -> None:
-        self.model = model or os.environ.get("PUNI_MODEL") or "gemini-4-hydrogen"
+        self._explicit_model = model
         self._explicit_key = api_key
         self._schema = inline_json_schema(StepPlan)
+        self._cooldown_until: dict[str, float] = {}
+
+    @property
+    def model(self) -> str:
+        return (self._explicit_model or os.environ.get("PUNI_MODEL") or "gemini-3.5-flash-lite").strip()
 
     def _get_key(self) -> str:
         from pathlib import Path
@@ -117,30 +133,64 @@ class GeminiPlanner:
             )
         return key
 
+    def _candidate_models(self) -> list[str]:
+        now = time.monotonic()
+        ordered = [self.model, *FALLBACK_GEMINI_MODELS]
+        dedup = list(dict.fromkeys(ordered))
+        ready = [m for m in dedup if now >= self._cooldown_until.get(m, 0.0)]
+        return ready or dedup
+
     def _call_sync(self, prompt: str, screenshot_b64: Optional[str]) -> StepPlan:
         from google import genai
 
-        client = genai.Client(api_key=self._get_key())
+        client = genai.Client(
+            api_key=self._get_key(),
+            http_options={"timeout": 16000, "retry_options": {"attempts": 1}},
+        )
         parts: list[dict] = []
         if screenshot_b64:
             parts.append({"type": "image", "data": screenshot_b64, "mime_type": "image/jpeg"})
         parts.append({"type": "text", "text": prompt})
 
-        interaction = client.interactions.create(
-            model=self.model,
-            system_instruction=SYSTEM_INSTRUCTION,
-            input=parts,
-            response_format={
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": self._schema,
-            },
-            store=False,
-        )
-        raw = (interaction.output_text or "").strip()
-        if not raw:
-            raise RuntimeError("Gemini returned empty output_text")
-        return StepPlan.model_validate_json(raw)
+        last_err: Optional[Exception] = None
+        for candidate in self._candidate_models():
+            t0 = time.monotonic()
+            try:
+                interaction = client.interactions.create(
+                    model=candidate,
+                    system_instruction=SYSTEM_INSTRUCTION,
+                    input=parts,
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": self._schema,
+                    },
+                    store=False,
+                )
+                dt_ms = int((time.monotonic() - t0) * 1000)
+                raw = (interaction.output_text or "").strip()
+                if not raw:
+                    raise RuntimeError(f"{candidate} returned empty output_text")
+                plan = StepPlan.model_validate_json(raw)
+                log_trace("planner_ok", model=candidate, latency_ms=dt_ms, status=plan.status, verb=plan.hud_verb)
+                return plan
+            except Exception as e:
+                dt_ms = int((time.monotonic() - t0) * 1000)
+                msg = str(e)
+                last_err = e
+                if "429" in msg or "too_many_requests" in msg.lower():
+                    self._cooldown_until[candidate] = time.monotonic() + 600.0
+                    log.warning("model %s hit 429 quota (%d ms); failing over", candidate, dt_ms)
+                elif "503" in msg or "404" in msg or "timeout" in msg.lower() or "timed out" in msg.lower():
+                    self._cooldown_until[candidate] = time.monotonic() + 90.0
+                    log.warning("model %s unavailable (%s); failing over", candidate, msg[:120])
+                else:
+                    log_trace("planner_err", model=candidate, latency_ms=dt_ms, error=msg)
+                    raise
+                log_trace("planner_failover", model=candidate, latency_ms=dt_ms, error=msg[:180])
+
+        assert last_err is not None
+        raise last_err
 
     async def plan_step(
         self,

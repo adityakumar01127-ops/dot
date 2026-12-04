@@ -11,3 +11,4 @@ gen/
 .env
 .env.*
 !.env.example
+live_trace.jsonl

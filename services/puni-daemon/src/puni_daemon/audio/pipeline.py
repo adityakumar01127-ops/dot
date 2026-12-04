@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 OnTranscript = Callable[[str, bool, Optional[float]], Awaitable[None]]
 
 PRE_ROLL_FRAMES = 10  # 200 ms kept before speech_start so the first syllable isn't clipped
-MAX_UTTERANCE_MS = 15_000
+MAX_UTTERANCE_MS = 10_000
 BARGE_IN_SPEAKER_RMS = 0.045  # while TTS plays, ignore quiet speaker bleed below this RMS
 ECHO_TAIL_S = 0.28
 
@@ -81,7 +81,11 @@ class VoicePipeline:
         if not samples:
             return
         self.last_utterance_samples = samples
+        t0 = time.monotonic()
         text, conf = await asyncio.to_thread(self.stt.transcribe, samples)
+        dt_ms = int((time.monotonic() - t0) * 1000)
+        log.info("stt(%s) %.2fs audio in %d ms -> %r (conf=%s)", getattr(self.stt, "name", "?"),
+                 len(samples) / 16000.0, dt_ms, text, round(conf, 3) if conf is not None else None)
         if text:
             await self.on_transcript(text, True, conf)
         elif self.barge_in._get_state() == "LISTENING":

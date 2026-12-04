@@ -20,15 +20,22 @@ class VadGate:
     end_threshold: float = 0.15
     hangover_ms: int = 500
     frame_ms: int = FRAME_MS
+    min_speech_ms: int = 0
     in_speech: bool = field(default=False, init=False)
     _silence_ms: int = field(default=0, init=False)
+    _onset_ms: int = field(default=0, init=False)
 
     def process(self, prob: float) -> Optional[VadEvent]:
         if not self.in_speech:
             if prob >= self.start_threshold:
-                self.in_speech = True
-                self._silence_ms = 0
-                return "speech_start"
+                self._onset_ms += self.frame_ms
+                if self._onset_ms >= max(self.frame_ms, self.min_speech_ms):
+                    self.in_speech = True
+                    self._silence_ms = 0
+                    self._onset_ms = 0
+                    return "speech_start"
+            else:
+                self._onset_ms = 0
             return None
         if prob < self.end_threshold:
             self._silence_ms += self.frame_ms
@@ -43,6 +50,7 @@ class VadGate:
     def reset(self) -> None:
         self.in_speech = False
         self._silence_ms = 0
+        self._onset_ms = 0
 
 
 class SileroProbability:
