@@ -82,6 +82,8 @@ class MacOSAdapter:
         return walk(win, 0)
 
     def perform(self, action: ActionSpec) -> str:
+        if action.args.get("dry_run"):
+            return f"dry-run ok: {action.kind}"
         if action.kind == "app.open":
             app = str(action.args.get("app", ""))
             if not app or "/" in app:

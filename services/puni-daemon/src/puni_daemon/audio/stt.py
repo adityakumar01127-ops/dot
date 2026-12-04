@@ -17,8 +17,10 @@ class FasterWhisperSTT:
         import numpy as np
 
         audio = np.asarray(samples, dtype=np.float32)
-        segments, _info = self._model.transcribe(audio, language="en", beam_size=1, vad_filter=False)
-        segs = list(segments)
+        segments, _info = self._model.transcribe(
+            audio, language="en", beam_size=1, vad_filter=False, condition_on_previous_text=False
+        )
+        segs = [s for s in segments if getattr(s, "no_speech_prob", 0.0) < 0.75]
         text = " ".join(s.text.strip() for s in segs).strip()
         if not segs:
             return text, None

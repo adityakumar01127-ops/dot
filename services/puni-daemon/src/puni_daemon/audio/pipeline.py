@@ -58,3 +58,5 @@ class VoicePipeline:
         text, conf = await asyncio.to_thread(self.stt.transcribe, samples)
         if text:
             await self.on_transcript(text, True, conf)
+        elif self.barge_in._get_state() == "LISTENING":
+            await self.barge_in._set_state("DORMANT")
