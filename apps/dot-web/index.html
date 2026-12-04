@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dot — Autonomous Cross-Device OS Agent</title>
+    <meta
+      name="description"
+      content="Download Dot: local-first, voice- and text-controlled autonomous OS agent with a zero-obstruction 12px floating HUD for macOS, Windows, Linux, Android, and iOS Shortcuts."
+    />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <div class="container nav-inner">
+        <a class="brand" href="#">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span>Dot</span>
+          <span class="version-pill" id="release-version">v0.2.0</span>
+        </a>
+        <nav class="nav-links">
+          <a href="#downloads">Downloads</a>
+          <a href="#activation">Activation</a>
+          <a href="#architecture">Security &amp; Architecture</a>
+          <a href="https://github.com/adityakumar01127-ops/dot" target="_blank" rel="noreferrer">GitHub ↗</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <!-- Hero + Interactive 5-State HUD Simulator -->
+      <section class="hero container">
+        <div class="hero-copy">
+          <p class="eyebrow">LOCAL-FIRST OS AGENT • ZERO-OBSTRUCTION HUD</p>
+          <h1>Control your device with a 12px dot.</h1>
+          <p class="lead">
+            Voice-, text-, and vision-powered autonomous OS agent. Runs 100% local speech &amp; voice
+            biometrics, routes through a 4-tier zero-cost AI cascade, and enforces deterministic Tier
+            0/1/2 safety guardrails outside the LLM.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" id="hero-download-btn" href="#downloads">Download for your device</a>
+            <a class="btn btn-ghost" href="#activation">Activation Guide</a>
+          </div>
+          <p class="detected-note" id="detected-os-note">Detecting your device…</p>
+        </div>
+
+        <div class="hud-stage">
+          <div class="stage-bar">
+            <span class="stage-title">Interactive 5-State Floating HUD Preview</span>
+            <span class="stage-meta">&lt; 35 MB idle RAM</span>
+          </div>
+          <div class="stage-canvas" id="hud-preview-canvas"></div>
+          <div class="stage-controls" role="tablist" aria-label="HUD States">
+            <button class="state-tab active" data-state="DORMANT" role="tab">1. DORMANT</button>
+            <button class="state-tab" data-state="LISTENING" role="tab">2. LISTENING</button>
+            <button class="state-tab" data-state="ACTING" role="tab">3. ACTING</button>
+            <button class="state-tab" data-state="CONFIRM" role="tab">4. CONFIRM</button>
+            <button class="state-tab" data-state="INTERACT" role="tab">5. INTERACT</button>
+          </div>
+          <p class="stage-caption" id="hud-state-caption"></p>
+        </div>
+      </section>
+
+      <!-- Multi-Device Downloads & Install Packages -->
+      <section class="section container" id="downloads">
+        <div class="section-head">
+          <h2>Download &amp; Install by Device</h2>
+          <p>Select your PC, laptop, or mobile platform to get the matching package and setup command.</p>
+        </div>
+
+        <div class="device-tabs" role="tablist" aria-label="Device Platforms">
+          <button class="device-tab" data-device="macos" role="tab">macOS (Apple Silicon &amp; Intel)</button>
+          <button class="device-tab" data-device="windows" role="tab">Windows PC / Laptop</button>
+          <button class="device-tab" data-device="linux" role="tab">Linux PC / Laptop</button>
+          <button class="device-tab" data-device="android" role="tab">Android Phone / Tablet</button>
+          <button class="device-tab" data-device="ios" role="tab">Apple iPhone / iPad</button>
+        </div>
+
+        <div class="device-panel" id="device-panel"></div>
+      </section>
+
+      <!-- 3-Step Activation Guide -->
+      <section class="section container" id="activation">
+        <div class="section-head">
+          <h2>3-Step Activation</h2>
+          <p>From download to hands-free autonomous control in under 3 minutes.</p>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <div class="step-num">01</div>
+            <h3>Add a Free AI Key (or Ollama)</h3>
+            <p>
+              Add any one free key to <code>.env</code> — <strong>Groq Free</strong> (~600ms fast-lane, no card),
+              <strong>Google AI Studio</strong> (Gemini + Gemma 4 vision), or <strong>OpenRouter :free</strong>.
+              Or run <strong>Ollama / LM Studio</strong> locally for 100% offline auto-discovery.
+            </p>
+          </article>
+          <article class="card">
+            <div class="step-num">02</div>
+            <h3>Grant Native OS Permissions</h3>
+            <p>
+              Enable <strong>Microphone</strong> (local STT), <strong>Accessibility</strong> (UI tree + clicks/typing),
+              and <strong>Screen Recording</strong> (visual screen grounding). Dot never silently swallows missing permissions.
+            </p>
+          </article>
+          <article class="card">
+            <div class="step-num">03</div>
+            <h3>Enroll Admin Voice &amp; Launch</h3>
+            <p>
+              Run <code>enroll_admin</code> (or say <em>“Hey Dot, enroll my voice”</em>) to lock spoken commands
+              to your encrypted 256-d voiceprint. Press <code>Cmd/Ctrl+Shift+Esc</code> anytime for an instant kill-switch.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <!-- Security & Architecture -->
+      <section class="section container" id="architecture">
+        <div class="section-head">
+          <h2>Security, Privacy &amp; Architecture</h2>
+          <p>Deterministic guardrails enforced outside the LLM — raw mic &amp; camera frames never leave your device.</p>
+        </div>
+
+        <div class="grid-2">
+          <article class="card">
+            <h3>Deterministic Tier 0 / 1 / 2 Safety Gate</h3>
+            <ul class="clean-list">
+              <li><strong>Tier 0 (Auto):</strong> UI tree inspection, scrolling, window focus, volume &amp; media controls.</li>
+              <li><strong>Tier 1 (Reversible):</strong> Opening apps/URLs, browser search, non-password typing.</li>
+              <li><strong>Tier 2 (Mandatory Human Gate):</strong> File deletion, shell commands, external messages/emails, password fields — always transitions HUD to <code>CONFIRM</code>.</li>
+            </ul>
+          </article>
+          <article class="card">
+            <h3>Strict Local Isolation</h3>
+            <ul class="clean-list">
+              <li><strong>HUD Process:</strong> Thin Tauri v2 Rust + TypeScript overlay (no ML inference).</li>
+              <li><strong>Local Daemon:</strong> Python 3.12 FastAPI WebSocket bound strictly to <code>127.0.0.1:8765</code>.</li>
+              <li><strong>Silent Shield:</strong> Encrypted voiceprint vault (<code>~/.dot/vault.enc</code>, AES-256-GCM + OS Keychain) silently blocks strangers.</li>
+            </ul>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>Dot OS Agent • Open-Source Public Test Release</span>
+        <div class="footer-links">
+          <a href="https://github.com/adityakumar01127-ops/dot/releases" target="_blank" rel="noreferrer">All Releases</a>
+          <a href="https://github.com/adityakumar01127-ops/dot/blob/main/docs/INSTALL_AND_ACTIVATION.md" target="_blank" rel="noreferrer">Full Docs</a>
+          <a href="https://github.com/adityakumar01127-ops/dot/issues" target="_blank" rel="noreferrer">Report Issue</a>
+        </div>
+      </div>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

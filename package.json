@@ -4,7 +4,8 @@
   "version": "0.2.0",
   "workspaces": [
     "packages/dot-protocol",
-    "apps/dot-hud"
+    "apps/dot-hud",
+    "apps/dot-web"
   ],
   "scripts": {
     "test": "npm run test:ts && npm run test:py && npm run test:rs",
@@ -12,6 +13,8 @@
     "test:py": "cd services/dot-daemon && uv run pytest -q",
     "test:rs": "cd apps/dot-hud/src-tauri && cargo test",
     "dev:dot": "npm run tauri --workspace apps/dot-hud -- dev",
+    "dev:web": "npm run dev --workspace apps/dot-web",
+    "build:web": "npm run build --workspace apps/dot-web",
     "dev:daemon": "cd services/dot-daemon && uv run python -m dot_daemon --voice --debug",
     "demo": "cd services/dot-daemon && uv run python -m dot_daemon.tools.demo"
   }
