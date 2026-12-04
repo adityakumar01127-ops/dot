@@ -1,22 +1,26 @@
-"""STT adapters. faster-whisper (`large-v3-turbo`) is the default; whisper.cpp is optional."""
+"""Multilingual STT adapters (`large-v3-turbo` auto-detecting Hindi, Hinglish, English & more)."""
 from __future__ import annotations
 
 import math
 from typing import Optional, Sequence
 
 _INITIAL_PROMPT = (
-    "Hey Puni, open YouTube, Spotify, Apple Music, Photos, Safari, Chrome, Calculator, Notes. "
-    "Search, click, select photo, share, scroll down, confirm, approve, cancel, stop."
+    "Hey Puni, open YouTube, Spotify, Apple Music, Photos, Safari, Finder, Calculator. "
+    "YouTube kholo, Photos kholo, pehli photo select karo, share karo, "
+    "haan confirm, nahi cancel, ruk jao, band karo."
 )
 
 
 class FasterWhisperSTT:
     name = "faster-whisper"
 
-    def __init__(self, model: str = "large-v3-turbo", compute_type: str = "int8") -> None:
+    def __init__(self, model: str = "large-v3-turbo", compute_type: str = "int8",
+                 language: Optional[str] = None) -> None:
         from faster_whisper import WhisperModel  # lazy: `voice` extra
 
         self._model = WhisperModel(model, device="cpu", compute_type=compute_type)
+        # None = automatic multilingual + Hinglish code-switching detection
+        self.language = language
 
     def transcribe(self, samples: Sequence[float]) -> tuple[str, Optional[float]]:
         import numpy as np
@@ -30,7 +34,8 @@ class FasterWhisperSTT:
 
         segments, _info = self._model.transcribe(
             audio,
-            language="en",
+            language=self.language,
+            task="transcribe",
             beam_size=5,
             best_of=3,
             temperature=0.0,

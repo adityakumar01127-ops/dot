@@ -1,18 +1,16 @@
-"""Autonomous Observe -> Think -> Act -> Verify loop.
-
-Every planned action is resolved against the real OS Accessibility Tree (so the
-LLM cannot spoof element roles/labels) and routed through PermissionRouter +
-Tier2Gate. Barge-in or kill-switch cancels the running task immediately.
-"""
+"""Autonomous Observe -> Think -> Act -> Verify loop with Smart Modality & Memory."""
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from typing import Optional
 
+from ..modality import choose_modality
 from ..os_control.base import ScreenState, UIElement
 from ..runtime import PuniRuntime
 from ..safety.tiers import ActionSpec
+from ..security.memory import AdminBehaviorStore
 from .providers import PlannerConfigError, PlannerProvider
 from .schema import PlannedAction, StepPlan
 
@@ -78,6 +76,18 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
             args["x"], args["y"] = x, y
     elif k == "wait":
         args["seconds"] = float(planned.wait_seconds if planned.wait_seconds is not None else 1.2)
+    elif k == "file.search":
+        args["query"] = (planned.file_query or planned.text or "").strip()
+    elif k in {"file.open", "file.reveal"}:
+        args["path"] = (planned.file_path or "").strip()
+    elif k == "clipboard.write":
+        args["text"] = planned.text or ""
+    elif k == "system.control":
+        args["command"] = (planned.system_command or "").strip()
+        if planned.system_value is not None:
+            args["value"] = int(planned.system_value)
+    elif k == "shell.exec":
+        args["command"] = (planned.shell_command or "").strip()
 
     return ActionSpec(
         kind=k,
@@ -88,35 +98,94 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
     )
 
 
+async def _call_planner(
+    planner: PlannerProvider,
+    goal: str,
+    screen: ScreenState,
+    history: list[str],
+    conversation_context: list[str],
+    admin_profile: str,
+) -> StepPlan:
+    sig = inspect.signature(planner.plan_step)
+    if "admin_profile" in sig.parameters:
+        return await planner.plan_step(goal, screen, history, conversation_context, admin_profile=admin_profile)
+    return await planner.plan_step(goal, screen, history, conversation_context)  # type: ignore[call-arg]
+
+
 class AgentLoop:
-    def __init__(self, rt: PuniRuntime, planner: PlannerProvider, max_steps: int = MAX_STEPS,
-                 step_settle_s: float = 0.55, done_hold_s: float = 0.7) -> None:
+    def __init__(
+        self,
+        rt: PuniRuntime,
+        planner: PlannerProvider,
+        memory: Optional[AdminBehaviorStore] = None,
+        max_steps: int = MAX_STEPS,
+        step_settle_s: float = 0.55,
+        done_hold_s: float = 0.7,
+    ) -> None:
         self.rt = rt
         self.planner = planner
+        self.memory = memory
         self.max_steps = max_steps
         self.step_settle_s = step_settle_s
         self.done_hold_s = done_hold_s
         self.conversation_context: list[str] = []
 
-    async def run_goal(self, goal: str) -> str:
-        """Execute a user goal across multiple screen observations. Returns final status."""
+    async def _deliver_response(self, plan: StepPlan, input_source: str) -> str:
+        """Deliver final or attention-seeking output via SmartModalityRouter.
+
+        Returns 'interact_open' if the INTERACT card was opened (so caller keeps it
+        visible instead of overwriting it with LISTENING/DORMANT!).
+        """
+        modality = choose_modality(
+            input_source=input_source,
+            spoken_summary=plan.spoken_summary,
+            detail_message=plan.detail_message,
+            choices=plan.choices,
+            needs_attention=bool(plan.needs_attention) or plan.status == "ask_admin",
+        )
+        card_body = (plan.detail_message or plan.spoken_summary or plan.hud_verb).strip()
+        opened_card = False
+
+        if modality in {"text", "both"}:
+            await self.rt.set_state(
+                "INTERACT",
+                label=(plan.hud_verb or "Puni")[:48],
+                message=card_body[:500],
+                choices=plan.choices[:4] if plan.choices else None,
+                attention=bool(plan.needs_attention) or plan.status == "ask_admin",
+            )
+            opened_card = True
+        else:
+            await self.rt.set_state("ACTING", label=(plan.hud_verb or "Done")[:48])
+
+        if modality in {"voice", "both"} and self.rt.tts is not None and plan.spoken_summary:
+            await self.rt.tts.speak(plan.spoken_summary)
+        elif not opened_card and self.done_hold_s > 0:
+            await asyncio.sleep(self.done_hold_s)
+
+        return "interact_open" if opened_card else plan.status
+
+    async def run_goal(self, goal: str, input_source: str = "voice") -> str:
+        """Execute an Admin goal across multiple screen observations. Returns outcome."""
         history: list[str] = []
+        profile_txt = self.memory.prompt_profile_summary() if self.memory else ""
         await self.rt.set_state("ACTING", label="Watching screen…")
 
         for step_idx in range(1, self.max_steps + 1):
             screen = await asyncio.to_thread(self.rt.router.adapter.observe_screen, True)
             try:
-                plan: StepPlan = await self.planner.plan_step(
-                    goal=goal,
-                    screen=screen,
-                    history=history,
-                    conversation_context=self.conversation_context,
+                plan: StepPlan = await _call_planner(
+                    self.planner, goal, screen, history, self.conversation_context, profile_txt
                 )
             except PlannerConfigError as e:
                 log.warning("planner not configured: %s", e)
-                await self.rt.set_state("ACTING", label=e.hud_label)
-                await asyncio.sleep(3.0)
-                return "config_error"
+                await self.rt.set_state(
+                    "INTERACT",
+                    label="Setup Needed",
+                    message=str(e),
+                    attention=True,
+                )
+                return "interact_open"
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -130,22 +199,25 @@ class AgentLoop:
                 step_idx, self.max_steps, plan.status, plan.hud_verb, plan.thought, plan.action,
             )
 
+            if plan.learned_preference and self.memory is not None:
+                self.memory.add_note(plan.learned_preference)
+
             if plan.status == "done":
-                self.conversation_context.append(f"User: {goal} -> Done ({plan.spoken_summary or plan.hud_verb})")
+                summary_note = plan.spoken_summary or plan.detail_message or plan.hud_verb
+                self.conversation_context.append(f"Admin: {goal} -> Done ({summary_note[:100]})")
                 self.conversation_context = self.conversation_context[-8:]
-                await self.rt.set_state("ACTING", label=(plan.hud_verb or "Done")[:48])
-                if self.rt.tts is not None and plan.spoken_summary:
-                    await self.rt.tts.speak(plan.spoken_summary)
-                elif self.done_hold_s > 0:
-                    await asyncio.sleep(self.done_hold_s)
-                return "done"
+                return await self._deliver_response(plan, input_source)
+
+            if plan.status == "ask_admin":
+                q_note = plan.detail_message or plan.spoken_summary or plan.hud_verb
+                self.conversation_context.append(f"Admin: {goal} -> Puni asked: {q_note[:120]}")
+                self.conversation_context = self.conversation_context[-8:]
+                return await self._deliver_response(plan, input_source)
 
             if plan.status == "cannot_complete" or plan.action is None:
-                msg = (plan.hud_verb or "Cannot complete")[:48]
-                self.conversation_context.append(f"User: {goal} -> Blocked ({plan.thought[:80]})")
-                await self.rt.set_state("ACTING", label=msg)
-                await asyncio.sleep(1.6)
-                return "cannot_complete"
+                self.conversation_context.append(f"Admin: {goal} -> Blocked ({plan.thought[:80]})")
+                self.conversation_context = self.conversation_context[-8:]
+                return await self._deliver_response(plan, input_source)
 
             try:
                 spec = resolve_planned_action(plan.action, screen, plan.hud_verb)
@@ -154,10 +226,9 @@ class AgentLoop:
                 history.append(f"invalid action ({e}) — retry with valid coordinates/args")
                 continue
 
-            # Show the planner's human-readable verb on the HUD pill before executing
             await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
             res = await self.rt.router.execute(spec, keep_acting=True)
-            history.append(f"{plan.hud_verb} [{spec.kind}] -> {res.status} ({res.detail or ''})")
+            history.append(f"{plan.hud_verb} [{spec.kind}] -> {res.status} ({(res.detail or '')[:240]})")
 
             if res.status in {"denied", "aborted"}:
                 log.info("goal stopped because step %d returned %s", step_idx, res.status)
@@ -167,5 +238,5 @@ class AgentLoop:
             if self.step_settle_s > 0:
                 await asyncio.sleep(self.step_settle_s)
 
-        self.conversation_context.append(f"User: {goal} -> Reached max steps ({self.max_steps})")
+        self.conversation_context.append(f"Admin: {goal} -> Reached max steps ({self.max_steps})")
         return "max_steps"

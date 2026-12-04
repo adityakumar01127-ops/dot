@@ -7,6 +7,8 @@ from .messages import (  # noqa: F401
     AgentConfirmResponseParams,
     AgentInterrupt,
     AgentInterruptParams,
+    AgentUserInput,
+    AgentUserInputParams,
     HudSetState,
     HudSetStateParams,
     OsActionResult,

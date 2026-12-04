@@ -8,10 +8,10 @@
  */
 import { z } from "zod";
 
-export const PROTOCOL_VERSION = "0.1.0";
+export const PROTOCOL_VERSION = "0.2.0";
 export const DEFAULT_HUD_URL = "ws://127.0.0.1:8765/ws/hud";
 
-export const HudState = z.enum(["DORMANT", "LISTENING", "ACTING", "CONFIRM"]);
+export const HudState = z.enum(["DORMANT", "LISTENING", "ACTING", "CONFIRM", "INTERACT"]);
 export type HudState = z.infer<typeof HudState>;
 
 export const Tier = z.union([z.literal(0), z.literal(1), z.literal(2)]);
@@ -37,6 +37,10 @@ export const HudSetStateParams = z
     label: z.string().max(48).optional(),
     tier2_action_summary: z.string().min(1).max(200).optional(),
     request_id: Uuid.optional(),
+    message: z.string().max(500).optional(),
+    choices: z.array(z.string().min(1).max(48)).max(4).optional(),
+    attention: z.boolean().optional(),
+    locked: z.boolean().optional(),
   })
   .strict()
   .refine((p) => p.state !== "CONFIRM" || (!!p.tier2_action_summary && !!p.request_id), {
@@ -49,6 +53,15 @@ export const AgentInterruptParams = z.object({ reason: InterruptReason }).strict
 
 export const AgentConfirmResponseParams = z
   .object({ request_id: Uuid, approved: z.boolean() })
+  .strict();
+
+export const InputSource = z.enum(["typed", "chip"]);
+
+export const AgentUserInputParams = z
+  .object({
+    text: z.string().min(1).max(500),
+    source: InputSource,
+  })
   .strict();
 
 export const VoiceTranscriptParams = z
@@ -73,6 +86,7 @@ export const OsActionResultParams = z
 export const HudSetState = rpc("hud.set_state", HudSetStateParams);
 export const AgentInterrupt = rpc("agent.interrupt", AgentInterruptParams);
 export const AgentConfirmResponse = rpc("agent.confirm_response", AgentConfirmResponseParams);
+export const AgentUserInput = rpc("agent.user_input", AgentUserInputParams);
 export const VoiceTranscript = rpc("voice.transcript", VoiceTranscriptParams);
 export const OsActionResult = rpc("os.action_result", OsActionResultParams);
 
@@ -80,6 +94,7 @@ export const PuniMessage = z.discriminatedUnion("method", [
   HudSetState,
   AgentInterrupt,
   AgentConfirmResponse,
+  AgentUserInput,
   VoiceTranscript,
   OsActionResult,
 ]);
@@ -87,6 +102,7 @@ export type PuniMessage = z.infer<typeof PuniMessage>;
 export type HudSetState = z.infer<typeof HudSetState>;
 export type AgentInterrupt = z.infer<typeof AgentInterrupt>;
 export type AgentConfirmResponse = z.infer<typeof AgentConfirmResponse>;
+export type AgentUserInput = z.infer<typeof AgentUserInput>;
 
 /** JSON-RPC error envelope the daemon returns for malformed input. */
 export const RpcError = z.object({
@@ -115,4 +131,8 @@ export function interrupt(reason: z.infer<typeof InterruptReason>): AgentInterru
 
 export function confirmResponse(request_id: string, approved: boolean): AgentConfirmResponse {
   return { jsonrpc: "2.0", method: "agent.confirm_response", params: { request_id, approved } };
+}
+
+export function userInput(text: string, source: z.infer<typeof InputSource> = "typed"): AgentUserInput {
+  return { jsonrpc: "2.0", method: "agent.user_input", params: { text, source } };
 }

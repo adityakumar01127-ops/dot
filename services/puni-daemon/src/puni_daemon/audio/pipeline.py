@@ -1,8 +1,14 @@
-"""capture -> VAD -> STT pipeline. Emits voice.transcript and drives barge-in."""
+"""capture -> Echo Gate -> VAD -> STT pipeline.
+
+Stores `last_utterance_samples` so `AdminAuthGate` can verify the speaker's
+256-d voiceprint on the exact captured waveform before any action runs.
+"""
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import time
 from typing import Awaitable, Callable, Optional
 
 from .barge_in import BargeInController
@@ -15,6 +21,8 @@ OnTranscript = Callable[[str, bool, Optional[float]], Awaitable[None]]
 
 PRE_ROLL_FRAMES = 10  # 200 ms kept before speech_start so the first syllable isn't clipped
 MAX_UTTERANCE_MS = 15_000
+BARGE_IN_SPEAKER_RMS = 0.045  # while TTS plays, ignore quiet speaker bleed below this RMS
+ECHO_TAIL_S = 0.28
 
 
 class VoicePipeline:
@@ -27,11 +35,28 @@ class VoicePipeline:
         self.barge_in = barge_in
         self.on_transcript = on_transcript
         self.gate = gate or VadGate()
+        self.last_utterance_samples: list[float] = []
+
+    def _in_echo_suppression(self, frame) -> bool:
+        tts = self.barge_in.tts
+        if tts is None:
+            return False
+        tail = time.monotonic() - getattr(tts, "last_ended_monotonic", 0.0)
+        if not tts.is_playing and tail > ECHO_TAIL_S:
+            return False
+        # Allow intentional loud user barge-in straight into the mic; suppress speaker bleed
+        rms = math.sqrt(sum(float(x) * float(x) for x in frame) / max(1, len(frame)))
+        return rms < BARGE_IN_SPEAKER_RMS
 
     async def run(self) -> None:
         pre_roll: list = []
         utterance: list = []
         async for frame in self.source.frames():
+            if self._in_echo_suppression(frame) and not self.gate.in_speech:
+                pre_roll.append(frame)
+                pre_roll = pre_roll[-PRE_ROLL_FRAMES:]
+                continue
+
             p = self.prob(frame)
             event = self.gate.process(p) if p is not None else None
             if self.gate.in_speech or event == "speech_end":
@@ -52,9 +77,10 @@ class VoicePipeline:
                 utterance = []
 
     async def _finish(self, frames: list) -> None:
-        samples = [s for f in frames for s in f]
+        samples = [float(s) for f in frames for s in f]
         if not samples:
             return
+        self.last_utterance_samples = samples
         text, conf = await asyncio.to_thread(self.stt.transcribe, samples)
         if text:
             await self.on_transcript(text, True, conf)

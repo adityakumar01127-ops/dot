@@ -1,8 +1,12 @@
 [
   { "name": "dormant", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "DORMANT" } } },
+  { "name": "dormant_locked", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "DORMANT", "label": "Admin voice required", "locked": true } } },
   { "name": "listening_with_label", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "LISTENING", "label": "Listening" } } },
   { "name": "acting", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "ACTING", "label": "Opening Safari" } } },
   { "name": "confirm", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "CONFIRM", "tier2_action_summary": "Delete ~/Desktop/report.pdf", "request_id": "3f0e9a52-7c1b-4f7e-9d6a-2b8f1c4e5a10" } } },
+  { "name": "interact_with_choices", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "INTERACT", "label": "Need input", "message": "Which YouTube app should I open?", "choices": ["Desktop App", "Safari", "Cancel"], "attention": true } } },
+  { "name": "user_input_typed", "message": { "jsonrpc": "2.0", "method": "agent.user_input", "params": { "text": "Photos kholo aur pehli photo dikhao", "source": "typed" } } },
+  { "name": "user_input_chip", "message": { "jsonrpc": "2.0", "method": "agent.user_input", "params": { "text": "Desktop App", "source": "chip" } } },
   { "name": "interrupt_hotkey", "message": { "jsonrpc": "2.0", "method": "agent.interrupt", "params": { "reason": "hotkey" } } },
   { "name": "interrupt_with_id", "message": { "jsonrpc": "2.0", "method": "agent.interrupt", "params": { "reason": "click" }, "id": 7 } },
   { "name": "confirm_approved", "message": { "jsonrpc": "2.0", "method": "agent.confirm_response", "params": { "request_id": "3f0e9a52-7c1b-4f7e-9d6a-2b8f1c4e5a10", "approved": true } } },

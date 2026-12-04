@@ -35,7 +35,13 @@ describe("Hud", () => {
   });
 
   it("maps every state to the specified window size", () => {
-    expect(SIZES).toEqual({ DORMANT: [48, 48], LISTENING: [64, 64], ACTING: [200, 48], CONFIRM: [260, 96] });
+    expect(SIZES).toEqual({
+      DORMANT: [48, 48],
+      LISTENING: [64, 64],
+      ACTING: [200, 48],
+      CONFIRM: [260, 96],
+      INTERACT: [320, 190],
+    });
   });
 
   it("clicking in ACTING aborts via agent.interrupt and goes DORMANT immediately", () => {
@@ -62,6 +68,34 @@ describe("Hud", () => {
       { request_id: RID, approved: true },
       { request_id: RID, approved: false },
     ]);
+  });
+
+  it("INTERACT renders message, escapes chips, and sends agent.user_input", () => {
+    hud.apply(
+      set({
+        state: "INTERACT",
+        label: "Choose target",
+        message: "Which YouTube app?",
+        choices: ["Desktop App", "<b>Safari</b>"],
+        attention: true,
+      }),
+    );
+    expect(root.dataset.state).toBe("INTERACT");
+    expect(root.dataset.attention).toBe("true");
+    expect(root.querySelectorAll(".chip")).toHaveLength(2);
+    expect(root.querySelector("b")).toBeNull();
+
+    hud.submitInput("Photos kholo", "typed");
+    expect(send).toHaveBeenCalledWith({
+      jsonrpc: "2.0",
+      method: "agent.user_input",
+      params: { text: "Photos kholo", source: "typed" },
+    });
+  });
+
+  it("reflects Silent Shield locked state", () => {
+    hud.apply(set({ state: "DORMANT", locked: true, label: "Admin voice required" }));
+    expect(root.dataset.locked).toBe("true");
   });
 
   it("respond is a no-op outside CONFIRM", () => {

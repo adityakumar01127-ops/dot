@@ -4,8 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from typing import Any, Awaitable, Callable, Optional
 import uuid
-from typing import Any, Optional
 
 from fastapi import WebSocket
 from pydantic import ValidationError
@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from puni_protocol import (
     AgentConfirmResponse,
     AgentInterrupt,
+    AgentUserInput,
     HudSetState,
     HudSetStateParams,
     OsActionResult,
@@ -34,7 +35,14 @@ from .safety.gate import DEFAULT_TIMEOUT_S, Tier2Gate
 log = logging.getLogger(__name__)
 
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
-KNOWN_METHODS = {"hud.set_state", "agent.interrupt", "agent.confirm_response", "voice.transcript", "os.action_result"}
+KNOWN_METHODS = {
+    "hud.set_state",
+    "agent.interrupt",
+    "agent.confirm_response",
+    "agent.user_input",
+    "voice.transcript",
+    "os.action_result",
+}
 
 
 def rpc_error(code: int, message: str, id_: Any = None, data: Any = None) -> dict:
@@ -54,14 +62,23 @@ class PuniRuntime:
         self.router = PermissionRouter(adapter or NullAdapter(), self.gate, self.set_state, self._emit_result)
         self.tts = tts
         self.barge_in = BargeInController(tts, self.set_state, self.router.clear_queue, lambda: self.hud.state)
-        self.on_client_state_change: Optional[Any] = None
+        self.on_client_state_change: Optional[Callable[[str], None]] = None
+        self.on_user_input: Optional[Callable[[str, str], Awaitable[None]]] = None
         self.interrupts = 0
 
     # --- outbound --------------------------------------------------------------
     def snapshot_message(self) -> dict:
         s = self.hud.snapshot
-        params = HudSetStateParams(state=s.state, label=s.label,
-                                   tier2_action_summary=s.tier2_action_summary, request_id=s.request_id)
+        params = HudSetStateParams(
+            state=s.state,
+            label=s.label,
+            tier2_action_summary=s.tier2_action_summary,
+            request_id=s.request_id,
+            message=s.message,
+            choices=s.choices,
+            attention=s.attention,
+            locked=s.locked,
+        )
         return HudSetState(params=params).to_wire()
 
     async def broadcast(self, message: dict) -> None:
@@ -69,15 +86,33 @@ class PuniRuntime:
         for ws in list(self.clients):
             try:
                 await ws.send_json(message)
-            except Exception:  # noqa: BLE001 - client went away
+            except Exception:  # noqa: BLE001
                 dead.append(ws)
         for ws in dead:
             self.clients.discard(ws)
 
-    async def set_state(self, state: str, *, label: Optional[str] = None,
-                        tier2_action_summary: Optional[str] = None,
-                        request_id: Optional[uuid.UUID] = None) -> None:
-        self.hud.transition(state, label=label, tier2_action_summary=tier2_action_summary, request_id=request_id)
+    async def set_state(
+        self,
+        state: str,
+        *,
+        label: Optional[str] = None,
+        tier2_action_summary: Optional[str] = None,
+        request_id: Optional[uuid.UUID] = None,
+        message: Optional[str] = None,
+        choices: Optional[list[str]] = None,
+        attention: Optional[bool] = None,
+        locked: Optional[bool] = None,
+    ) -> None:
+        self.hud.transition(
+            state,
+            label=label,
+            tier2_action_summary=tier2_action_summary,
+            request_id=request_id,
+            message=message,
+            choices=choices,
+            attention=attention,
+            locked=locked,
+        )
         await self.broadcast(self.snapshot_message())
 
     async def _show_confirm(self, request_id: uuid.UUID, summary: str) -> None:
@@ -125,13 +160,19 @@ class PuniRuntime:
         elif isinstance(msg, AgentConfirmResponse):
             matched = self.gate.resolve(msg.params.request_id, msg.params.approved)
             result = {"matched": matched}
+        elif isinstance(msg, AgentUserInput):
+            if self.on_user_input is not None:
+                await self.on_user_input(msg.params.text, msg.params.source)
         elif isinstance(msg, HudSetState):
-            # Clients may drive non-destructive states (dev tooling / demo).
-            # CONFIRM is daemon-owned: only the Tier2Gate can open it.
             if msg.params.state == "CONFIRM":
                 return rpc_error(INVALID_PARAMS, "CONFIRM is daemon-owned", id_)
             try:
-                await self.set_state(msg.params.state, label=msg.params.label)
+                await self.set_state(
+                    msg.params.state,
+                    label=msg.params.label,
+                    message=msg.params.message,
+                    choices=msg.params.choices,
+                )
                 if self.on_client_state_change is not None:
                     self.on_client_state_change(msg.params.state)
             except InvalidTransition as e:

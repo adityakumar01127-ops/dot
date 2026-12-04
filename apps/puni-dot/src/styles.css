@@ -35,7 +35,7 @@ html, body {
 
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
-/* DORMANT: 12px carbon dot with a crisp hairline so it reads on dark and light wallpapers */
+/* DORMANT: 12px carbon dot with crisp 1px hairline */
 .dot {
   width: 12px;
   height: 12px;
@@ -43,10 +43,15 @@ html, body {
   background: var(--carbon);
   box-shadow: 0 0 0 1px var(--hairline);
   cursor: pointer;
-  transition: transform 120ms ease;
+  transition: transform 120ms ease, box-shadow 180ms ease;
 }
 .dot:hover { transform: scale(1.25); }
 #hud[data-connected="false"] .dot { opacity: 0.6; box-shadow: 0 0 0 1px var(--amber); }
+/* Silent Shield: non-admin speaker blocked */
+#hud[data-locked="true"] .dot { box-shadow: 0 0 0 2px var(--danger); }
+/* Contextual attention pulse */
+#hud[data-attention="true"] .dot,
+#hud[data-attention="true"] .interact { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber); }
 
 /* LISTENING: 16px cobalt breathing ring */
 .ring {
@@ -67,15 +72,15 @@ html, body {
 
 /* ACTING: 180x36 pill */
 .pill {
-  width: 180px;
+  width: 184px;
   height: 36px;
   border-radius: 18px;
   background: var(--carbon);
   border: 1px solid var(--hairline);
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 4px 0 12px;
+  gap: 6px;
+  padding: 0 4px 0 11px;
   cursor: pointer;
 }
 .verb { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -96,7 +101,9 @@ button {
   cursor: pointer;
 }
 button:focus-visible { outline: 2px solid var(--cobalt-hi); outline-offset: 1px; }
-.stop { width: 28px; height: 28px; border-radius: 14px; font-size: 10px; }
+.chat-btn { width: 24px; height: 24px; border-radius: 12px; font-size: 10px; padding: 0; color: var(--muted); }
+.chat-btn:hover { color: var(--text); border-color: var(--cobalt); }
+.stop { width: 26px; height: 26px; border-radius: 13px; font-size: 10px; padding: 0; }
 .stop:hover { background: var(--danger); border-color: var(--danger); }
 
 /* CONFIRM: minimal edge popover, 260x96 window */
@@ -122,3 +129,54 @@ button:focus-visible { outline: 2px solid var(--cobalt-hi); outline-offset: 1px;
 .row button { height: 26px; padding: 0 12px; }
 .approve { background: var(--cobalt); border-color: var(--cobalt); color: #fff; }
 .approve:hover { background: var(--cobalt-hi); }
+
+/* INTERACT: compact 320x190 carbon console card */
+.interact {
+  width: 312px;
+  height: 182px;
+  border-radius: 10px;
+  background: var(--carbon);
+  border: 1px solid var(--hairline);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.i-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: move;
+}
+.i-title { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.i-close { width: 20px; height: 20px; padding: 0; line-height: 1; border-radius: 5px; font-size: 13px; }
+.i-body {
+  flex: 1;
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.i-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { height: 22px; padding: 0 8px; font-size: 11px; border-radius: 11px; border-color: var(--cobalt); }
+.chip:hover { background: var(--cobalt); color: #fff; }
+.i-form { display: flex; gap: 5px; }
+.i-input {
+  flex: 1;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  background: var(--carbon-2);
+  color: var(--text);
+  font: inherit;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.i-input:focus { outline: none; border-color: var(--cobalt-hi); }
+.i-send { width: 28px; height: 26px; background: var(--cobalt); border-color: var(--cobalt); color: #fff; }
+.i-send:hover { background: var(--cobalt-hi); }

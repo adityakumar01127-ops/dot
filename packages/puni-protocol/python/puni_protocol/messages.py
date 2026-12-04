@@ -10,15 +10,17 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-PROTOCOL_VERSION = "0.1.0"
+PROTOCOL_VERSION = "0.2.0"
 DEFAULT_HUD_URL = "ws://127.0.0.1:8765/ws/hud"
 
-HudState = Literal["DORMANT", "LISTENING", "ACTING", "CONFIRM"]
-HUD_STATES: tuple[str, ...] = ("DORMANT", "LISTENING", "ACTING", "CONFIRM")
+HudState = Literal["DORMANT", "LISTENING", "ACTING", "CONFIRM", "INTERACT"]
+HUD_STATES: tuple[str, ...] = ("DORMANT", "LISTENING", "ACTING", "CONFIRM", "INTERACT")
 TierLiteral = Literal[0, 1, 2]
 InterruptReason = Literal["hotkey", "click", "voice", "gesture", "system"]
+InputSource = Literal["typed", "chip"]
 ActionStatus = Literal["ok", "denied", "error", "aborted"]
 RpcId = Union[str, int]
+ChoiceStr = Annotated[str, Field(min_length=1, max_length=48)]
 
 
 class _Strict(BaseModel):
@@ -30,6 +32,10 @@ class HudSetStateParams(_Strict):
     label: Optional[Annotated[str, Field(max_length=48)]] = None
     tier2_action_summary: Optional[Annotated[str, Field(min_length=1, max_length=200)]] = None
     request_id: Optional[UUID] = None
+    message: Optional[Annotated[str, Field(max_length=500)]] = None
+    choices: Optional[Annotated[list[ChoiceStr], Field(max_length=4)]] = None
+    attention: Optional[bool] = None
+    locked: Optional[bool] = None
 
     @model_validator(mode="after")
     def _confirm_requires_summary(self) -> "HudSetStateParams":
@@ -45,6 +51,11 @@ class AgentInterruptParams(_Strict):
 class AgentConfirmResponseParams(_Strict):
     request_id: UUID
     approved: bool
+
+
+class AgentUserInputParams(_Strict):
+    text: Annotated[str, Field(min_length=1, max_length=500)]
+    source: InputSource
 
 
 class VoiceTranscriptParams(_Strict):
@@ -83,6 +94,11 @@ class AgentConfirmResponse(_Envelope):
     params: AgentConfirmResponseParams
 
 
+class AgentUserInput(_Envelope):
+    method: Literal["agent.user_input"] = "agent.user_input"
+    params: AgentUserInputParams
+
+
 class VoiceTranscript(_Envelope):
     method: Literal["voice.transcript"] = "voice.transcript"
     params: VoiceTranscriptParams
@@ -94,7 +110,14 @@ class OsActionResult(_Envelope):
 
 
 PuniMessage = Annotated[
-    Union[HudSetState, AgentInterrupt, AgentConfirmResponse, VoiceTranscript, OsActionResult],
+    Union[
+        HudSetState,
+        AgentInterrupt,
+        AgentConfirmResponse,
+        AgentUserInput,
+        VoiceTranscript,
+        OsActionResult,
+    ],
     Field(discriminator="method"),
 ]
 
@@ -102,11 +125,7 @@ _adapter: TypeAdapter = TypeAdapter(PuniMessage)
 
 
 def parse_message(data: Union[str, bytes, dict]) -> PuniMessage:
-    """Validate an inbound frame. Raises pydantic.ValidationError on bad input.
-
-    JSON strings are validated in JSON mode, which is what allows UUID strings
-    under strict=True. Dicts are round-tripped through JSON for the same reason.
-    """
+    """Validate an inbound frame. Raises pydantic.ValidationError on bad input."""
     import json
 
     if isinstance(data, (str, bytes)):
@@ -114,9 +133,24 @@ def parse_message(data: Union[str, bytes, dict]) -> PuniMessage:
     return _adapter.validate_json(json.dumps(data))
 
 
-def hud_set_state(state: str, label: Optional[str] = None, tier2_action_summary: Optional[str] = None,
-                  request_id: Optional[UUID] = None) -> HudSetState:
+def hud_set_state(
+    state: str,
+    label: Optional[str] = None,
+    tier2_action_summary: Optional[str] = None,
+    request_id: Optional[UUID] = None,
+    message: Optional[str] = None,
+    choices: Optional[list[str]] = None,
+    attention: Optional[bool] = None,
+    locked: Optional[bool] = None,
+) -> HudSetState:
     params = HudSetStateParams(
-        state=state, label=label, tier2_action_summary=tier2_action_summary, request_id=request_id
+        state=state,
+        label=label,
+        tier2_action_summary=tier2_action_summary,
+        request_id=request_id,
+        message=message,
+        choices=choices,
+        attention=attention,
+        locked=locked,
     )
     return HudSetState(params=params)

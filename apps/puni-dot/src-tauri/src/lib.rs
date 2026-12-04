@@ -17,6 +17,7 @@ pub enum HudState {
     Listening,
     Acting,
     Confirm,
+    Interact,
 }
 
 pub fn size_for_state(s: HudState) -> (f64, f64) {
@@ -25,6 +26,7 @@ pub fn size_for_state(s: HudState) -> (f64, f64) {
         HudState::Listening => (64.0, 64.0),
         HudState::Acting => (200.0, 48.0),
         HudState::Confirm => (260.0, 96.0),
+        HudState::Interact => (320.0, 190.0),
     }
 }
 
@@ -71,7 +73,11 @@ fn place(window: &WebviewWindow, size: Option<(f64, f64)>, center_override: Opti
 
 #[tauri::command]
 fn resize_for_state(window: WebviewWindow, state: HudState) -> Result<(), String> {
-    place(&window, Some(size_for_state(state)), None).map_err(|e| e.to_string())
+    place(&window, Some(size_for_state(state)), None).map_err(|e| e.to_string())?;
+    if state == HudState::Interact {
+        let _ = window.set_focus();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -103,7 +109,9 @@ fn cmd_or_ctrl() -> Modifiers {
 fn register_kill_switch(app: &AppHandle) -> ShortcutStatus {
     let primary = Shortcut::new(Some(cmd_or_ctrl() | Modifiers::SHIFT), Code::Escape);
     let fallback = Shortcut::new(Some(cmd_or_ctrl() | Modifiers::ALT | Modifiers::SHIFT), Code::KeyK);
+    let interact_sc = Shortcut::new(Some(cmd_or_ctrl() | Modifiers::SHIFT), Code::Space);
     let gs = app.global_shortcut();
+    let _ = gs.register(interact_sc);
     match gs.register(primary) {
         Ok(()) => ShortcutStatus { active: Some(primary.to_string()), error: None },
         Err(e1) => {
@@ -129,7 +137,11 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        let _ = app.emit("puni://kill", shortcut.to_string());
+                        if shortcut.key == Code::Space {
+                            let _ = app.emit("puni://interact", shortcut.to_string());
+                        } else {
+                            let _ = app.emit("puni://kill", shortcut.to_string());
+                        }
                     }
                 })
                 .build(),
@@ -172,6 +184,7 @@ mod tests {
         assert_eq!(size_for_state(HudState::Listening), (64.0, 64.0));
         assert_eq!(size_for_state(HudState::Acting), (200.0, 48.0));
         assert_eq!(size_for_state(HudState::Confirm), (260.0, 96.0));
+        assert_eq!(size_for_state(HudState::Interact), (320.0, 190.0));
     }
 
     #[test]

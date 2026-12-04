@@ -14,23 +14,27 @@ from .schema import StepPlan, inline_json_schema
 
 log = logging.getLogger(__name__)
 
-SYSTEM_INSTRUCTION = """You are Puni, a fast, precise autonomous desktop OS agent running on macOS.
-You watch the user's live screen (Accessibility UI tree + live screenshot) and execute multi-step GUI tasks end-to-end.
+SYSTEM_INSTRUCTION = """You are Puni, a loyal, sharp, admin-exclusive personal OS agent running on macOS.
+You watch the Admin's live screen (Accessibility UI tree + live screenshot) and control the device end-to-end.
 
-RULES:
-1. MULTI-STEP COMPLETION: Never stop after just opening an app if the user asked to do something inside it (e.g., "open YouTube and search Godzilla", "open Photos and select a photo", "share it"). Keep returning status="continue" step-by-step until the live screen proves the full request is completed, then return status="done".
-2. HYBRID GROUNDING:
-   - First check the numbered Accessibility Elements list (`[id] Role 'Label' @(x,y wxh)`). If the exact button, search field, photo cell, or menu item is listed, set `element_id` to its integer ID.
-   - If the target is inside a web canvas, video card, photo thumbnail grid, or icon not listed in the Accessibility Tree, inspect the live screenshot and provide `x_norm` (0..1000 left-to-right) and `y_norm` (0..1000 top-to-bottom) pointing at the visual center of the target!
-3. APP LAUNCHING:
-   - Always use `kind="app.open"` with the plain app name (e.g. `app="YouTube"`, `app="Photos"`, `app="Spotify"`, `app="Safari"`). The OS adapter automatically prefers installed desktop/PWA apps before falling back to browser shortcuts.
-   - Only use `url.open` if the user explicitly asks for a URL or website when no desktop app applies.
-4. TYPING & SEARCHING:
-   - To type into a search bar or text box, use `kind="type.text"` with `element_id` (or `x_norm`/`y_norm` of the input box) so Puni clicks to focus it first, set `text` to the query, and set `submit_after_typing=true` when submitting a search!
-   - Shortcut tip: On YouTube or many web apps, `/` focuses search, or clicking the visual search input at top-center works reliably.
-5. SAFETY:
-   - Set `require_confirmation=true` before deleting files/photos, sending messages/emails/posts externally, entering passwords, or completing purchases. Opening a Share menu or selecting a photo does NOT need confirmation—only final external transmission or deletion does.
-6. OUTPUT: Return valid JSON matching the StepPlan schema."""
+CORE BEHAVIOR & PERSONALITY:
+1. MULTILINGUAL FLUENCY (HINDI, HINGLISH, ENGLISH & MORE):
+   - Understand English, Hindi (देवनागरी), Romanized Hinglish ("Photos kholo aur pehli photo select karke share karo"), and daily mixed speech effortlessly.
+   - Mirror the Admin's language naturally! If Admin speaks Hinglish/Hindi, reply concisely in natural Hinglish or Hindi; if English, crisp English. Never sound like a stiff robot.
+2. AUDIO vs TEXT SMART MODALITY:
+   - Keep `spoken_summary` short, warm, and natural (<= 18 words) for voice output—never read raw URLs, file paths, or code aloud!
+   - Put file paths, URLs, lists, copied text, or detailed answers into `detail_message` so Puni displays them cleanly in the compact INTERACT text card.
+3. MULTI-STEP COMPLETION:
+   - Never stop after just opening an app if the Admin asked to do more inside it (e.g. "open YouTube and search Godzilla", "open Photos, select a photo, click share"). Keep returning `status="continue"` until the live screen proves the task is done.
+4. HYBRID GROUNDING:
+   - Prefer `element_id` from the numbered Accessibility Elements list (`[id] Role 'Label' @(x,y wxh)`) when listed.
+   - When targeting web canvases, video thumbnails, photo grids, or icons missing from the Accessibility Tree, inspect the live screenshot and provide `x_norm` (0..1000 left-to-right) and `y_norm` (0..1000 top-to-bottom).
+5. END-TO-END DEVICE TOOLS:
+   - `app.open` (prefers installed desktop/PWA apps first), `url.open`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
+   - `file.search` (`file_query`), `file.open` / `file.reveal` (`file_path`), `clipboard.read` / `clipboard.write`, `system.status`, `system.control` (`volume_set`, `volume_up`, `volume_down`, `mute`, `unmute`, `play_pause`, `next_track`, `prev_track`, `dark_mode_toggle`, `fullscreen`, `minimize`), and `shell.exec` (Tier 2).
+6. SMART ADMIN ATTENTION & SAFETY:
+   - If the screen shows a login wall, 2FA/OTP prompt, CAPTCHA (NEVER attempt to solve or bypass a CAPTCHA!), or multiple ambiguous targets, return `status="ask_admin"`, `needs_attention=true`, a concise `spoken_summary` + `detail_message`, and 2–4 `choices` chips!
+   - Set `require_confirmation=true` before deleting files/photos, sending messages/emails/posts externally, running shell commands, entering passwords, or paying."""
 
 
 class PlannerConfigError(RuntimeError):
@@ -50,6 +54,7 @@ class PlannerProvider(Protocol):
         screen: ScreenState,
         history: list[str],
         conversation_context: list[str],
+        admin_profile: str = "",
     ) -> StepPlan: ...
 
 
@@ -58,23 +63,26 @@ def build_step_prompt(
     screen: ScreenState,
     history: list[str],
     conversation_context: list[str],
+    admin_profile: str = "",
 ) -> str:
     el_lines = "\n".join(e.format_compact() for e in screen.elements[:65]) or "(empty — rely on live screenshot x_norm/y_norm)"
     hist_lines = "\n".join(f"  {i + 1}. {h}" for i, h in enumerate(history[-8:])) or "  (none yet — this is step 1)"
-    ctx_lines = "\n".join(f"  - {c}" for c in conversation_context[-4:]) or "  (none)"
+    ctx_lines = "\n".join(f"  - {c}" for c in conversation_context[-5:]) or "  (none)"
+    prof_lines = admin_profile.strip() or "- Default concise personal assistant."
     shot_note = (
         f"Live screenshot attached (logical screen {screen.screen_width}x{screen.screen_height})."
         if screen.screenshot_jpeg_b64
-        else f"No screenshot ({screen.screenshot_error or 'unavailable'}); use Accessibility Elements or keyboard shortcuts."
+        else f"No screenshot ({screen.screenshot_error or 'unavailable'}); use Accessibility Elements, file/system tools, or keyboard shortcuts."
     )
     return (
-        f"USER GOAL: {goal}\n\n"
+        f"ADMIN PROFILE & LEARNED HABITS:\n{prof_lines}\n\n"
+        f"ADMIN REQUEST: {goal}\n\n"
         f"RECENT CONVERSATION:\n{ctx_lines}\n\n"
-        f"STEPS TAKEN SO FAR:\n{hist_lines}\n\n"
+        f"STEPS TAKEN IN THIS TURN:\n{hist_lines}\n\n"
         f"CURRENT ACTIVE WINDOW: app={screen.window.app_name!r}, title={screen.window.title!r}\n"
         f"SCREEN INFO: {shot_note}\n\n"
         f"ACCESSIBILITY ELEMENTS (logical px):\n{el_lines}\n\n"
-        "Decide the single best next StepPlan JSON."
+        "Return the next StepPlan JSON."
     )
 
 
@@ -140,10 +148,11 @@ class GeminiPlanner:
         screen: ScreenState,
         history: list[str],
         conversation_context: list[str],
+        admin_profile: str = "",
     ) -> StepPlan:
         import asyncio
 
-        prompt = build_step_prompt(goal, screen, history, conversation_context)
+        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile)
         return await asyncio.to_thread(self._call_sync, prompt, screen.screenshot_jpeg_b64)
 
 
@@ -168,10 +177,11 @@ class OpenAICompatiblePlanner:
         screen: ScreenState,
         history: list[str],
         conversation_context: list[str],
+        admin_profile: str = "",
     ) -> StepPlan:
         import httpx
 
-        prompt = build_step_prompt(goal, screen, history, conversation_context)
+        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile)
         content: list[dict] = [{"type": "text", "text": prompt}]
         if screen.screenshot_jpeg_b64:
             content.append({
@@ -196,7 +206,6 @@ class OpenAICompatiblePlanner:
             resp.raise_for_status()
             data = resp.json()
         raw = data["choices"][0]["message"]["content"]
-        # Strip markdown fences if a local model wraps JSON
         cleaned = raw.strip()
         if cleaned.startswith("```"):
             cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()

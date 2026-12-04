@@ -158,6 +158,9 @@ def _resolve_macos_target(raw: str) -> tuple[list[str], str]:
 class MacOSAdapter:
     name = "macos"
 
+    def __init__(self, preferred_apps: Optional[dict[str, str]] = None) -> None:
+        self.preferred_apps: dict[str, str] = preferred_apps if preferred_apps is not None else {}
+
     def permissions(self) -> dict[str, bool]:
         perms: dict[str, bool] = {}
         try:
@@ -382,6 +385,11 @@ class MacOSAdapter:
             app = str(a.get("app", "")).strip()
             if not app or "/" in app:
                 raise ValueError("app.open requires a plain application name")
+            pref = self.preferred_apps.get(app.lower())
+            if pref and Path(pref).exists():
+                subprocess.run(["open", pref], check=True, timeout=10)
+                time.sleep(0.8)
+                return f"opened preferred {Path(pref).stem}"
             cmd, resolved = _resolve_macos_target(app)
             subprocess.run(cmd, check=True, timeout=10)
             time.sleep(0.8)  # allow window to focus
@@ -427,9 +435,129 @@ class MacOSAdapter:
             secs = max(0.1, min(float(a.get("seconds", 1.0)), 5.0))
             time.sleep(secs)
             return f"waited {secs:.1f}s"
+        if k == "file.search":
+            return self._file_search(str(a.get("query", "")), a.get("folder"))
+        if k in {"file.open", "file.reveal"}:
+            return self._file_open_or_reveal(str(a.get("path", "")), reveal=(k == "file.reveal"))
+        if k == "clipboard.read":
+            r = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=3, check=False)
+            return (r.stdout or "")[:1500]
+        if k == "clipboard.write":
+            txt = action.text if action.text is not None else str(a.get("text", ""))
+            subprocess.run(["pbcopy"], input=txt, text=True, timeout=3, check=True)
+            return f"copied {len(txt)} chars to clipboard"
+        if k == "system.status":
+            return self._system_status()
+        if k == "system.control":
+            return self._system_control(str(a.get("command", "")), a.get("value"))
+        if k == "shell.exec":
+            cmd_str = str(a.get("command", "")).strip()
+            if not cmd_str:
+                raise ValueError("shell.exec requires command")
+            r = subprocess.run(
+                cmd_str, shell=True, cwd=str(Path.home()),
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            out = ((r.stdout or "") + ("\n" + r.stderr if r.stderr else "")).strip()
+            return f"exit={r.returncode}: {out[:600]}"
         if k == "tree.inspect":
             return str(self.inspect_tree().to_dict())[:2000]
         if k == "window.active":
             w = self.active_window()
             return f"{w.app_name} — {w.title}"
         raise NotImplementedError(f"{k} not implemented")
+
+    # --- File, System, Media & Clipboard helpers -------------------------------
+    def _safe_home_path(self, raw_path: str) -> Path:
+        p = Path(raw_path).expanduser().resolve()
+        home = Path.home().resolve()
+        if p != home and home not in p.parents:
+            raise ValueError(f"path must be inside {home}: {p}")
+        if not p.exists():
+            raise FileNotFoundError(str(p))
+        return p
+
+    def _file_search(self, query: str, folder: Optional[str] = None) -> str:
+        q = query.strip().replace("'", "").replace('"', "")
+        roots = [Path.home() / "Downloads", Path.home() / "Desktop", Path.home() / "Documents"]
+        if folder:
+            cand = (Path.home() / folder.strip("/")).resolve()
+            if cand.exists() and Path.home().resolve() in cand.parents:
+                roots = [cand]
+        matches: list[Path] = []
+        for root in roots:
+            if not root.is_dir():
+                continue
+            try:
+                if q:
+                    r = subprocess.run(
+                        ["mdfind", "-onlyin", str(root), f"kMDItemDisplayName == '*{q}*'cd"],
+                        capture_output=True, text=True, timeout=4, check=False,
+                    )
+                    for line in r.stdout.splitlines():
+                        p = Path(line.strip())
+                        if p.exists():
+                            matches.append(p)
+                else:
+                    matches.extend(sorted(root.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)[:8])
+            except Exception:
+                continue
+        unique = list(dict.fromkeys(matches))
+        unique.sort(key=lambda x: x.stat().st_mtime if x.exists() else 0, reverse=True)
+        if not unique:
+            return f"no files matching {q!r}"
+        return "\n".join(str(p) for p in unique[:8])
+
+    def _file_open_or_reveal(self, raw_path: str, *, reveal: bool) -> str:
+        p = self._safe_home_path(raw_path)
+        cmd = ["open", "-R", str(p)] if reveal else ["open", str(p)]
+        subprocess.run(cmd, check=True, timeout=6)
+        return f"{'revealed' if reveal else 'opened'} {p.name}"
+
+    def _system_status(self) -> str:
+        batt = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=3, check=False).stdout.strip()
+        vol = subprocess.run(
+            ["osascript", "-e", "output volume of (get volume settings)"],
+            capture_output=True, text=True, timeout=3, check=False,
+        ).stdout.strip()
+        w = self.active_window()
+        return f"battery: {batt.splitlines()[-1] if batt else 'unknown'} | volume: {vol}% | active: {w.app_name}"
+
+    def _system_control(self, command: str, value: Any = None) -> str:
+        c = command.strip().lower()
+        if c == "volume_set":
+            v = max(0, min(int(value if value is not None else 50), 100))
+            subprocess.run(["osascript", "-e", f"set volume output volume {v}"], check=True, timeout=4)
+            return f"volume set to {v}%"
+        if c in {"volume_up", "volume_down"}:
+            delta = 15 if c == "volume_up" else -15
+            script = f"set volume output volume ((output volume of (get volume settings)) + ({delta}))"
+            subprocess.run(["osascript", "-e", script], check=True, timeout=4)
+            return c
+        if c in {"mute", "unmute"}:
+            flag = "true" if c == "mute" else "false"
+            subprocess.run(["osascript", "-e", f"set volume output muted {flag}"], check=True, timeout=4)
+            return c
+        if c in {"play_pause", "next_track", "prev_track"}:
+            apple_cmd = {"play_pause": "playpause", "next_track": "next track", "prev_track": "previous track"}[c]
+            for player in ("Music", "Spotify"):
+                r = subprocess.run(
+                    ["osascript", "-e", f'if application "{player}" is running then tell application "{player}" to {apple_cmd}'],
+                    capture_output=True, timeout=4, check=False,
+                )
+                if r.returncode == 0:
+                    pass
+            return c
+        if c == "dark_mode_toggle":
+            subprocess.run(
+                ["osascript", "-e", 'tell application "System Events" to tell appearance preferences to set dark mode to not dark mode'],
+                check=True, timeout=5,
+            )
+            return "toggled dark mode"
+        if c == "fullscreen":
+            self._key_press("f", ["ctrl", "cmd"])
+            return "toggled fullscreen"
+        if c == "minimize":
+            self._key_press("m", ["cmd"])
+            return "minimized window"
+        raise ValueError(f"unsupported system.control command: {command!r}")

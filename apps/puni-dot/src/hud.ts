@@ -2,13 +2,20 @@
  * Pure HUD view-model + DOM renderer. No Tauri imports here so it is unit-testable;
  * main.ts injects the native window bridge.
  */
-import { confirmResponse, interrupt, type HudState, type PuniMessage } from "@puni/protocol";
+import {
+  confirmResponse,
+  interrupt,
+  userInput,
+  type HudState,
+  type PuniMessage,
+} from "@puni/protocol";
 
 export const SIZES: Record<HudState, readonly [number, number]> = {
   DORMANT: [48, 48],
   LISTENING: [64, 64],
   ACTING: [200, 48],
   CONFIRM: [260, 96],
+  INTERACT: [320, 190],
 };
 
 export interface HudView {
@@ -16,6 +23,10 @@ export interface HudView {
   label?: string;
   summary?: string;
   requestId?: string;
+  message?: string;
+  choices?: string[];
+  attention?: boolean;
+  locked?: boolean;
   connected: boolean;
 }
 
@@ -38,7 +49,16 @@ export class Hud {
   apply(msg: PuniMessage): boolean {
     if (msg.method !== "hud.set_state") return false;
     const p = msg.params;
-    this.setView({ state: p.state, label: p.label, summary: p.tier2_action_summary, requestId: p.request_id });
+    this.setView({
+      state: p.state,
+      label: p.label,
+      summary: p.tier2_action_summary,
+      requestId: p.request_id,
+      message: p.message,
+      choices: p.choices,
+      attention: p.attention,
+      locked: p.locked,
+    });
     return true;
   }
 
@@ -52,6 +72,17 @@ export class Hud {
   kill(reason: "hotkey" | "click" = "hotkey") {
     this.deps.send(interrupt(reason));
     this.setView({ state: "DORMANT" });
+  }
+
+  /** Toggle the compact INTERACT text/command card (`Cmd+Shift+Space` or expand button). */
+  toggleInteract() {
+    if (this.view.state === "INTERACT") {
+      this.deps.send({ jsonrpc: "2.0", method: "hud.set_state", params: { state: "DORMANT" } });
+      this.setView({ state: "DORMANT" });
+    } else if (this.view.state !== "CONFIRM") {
+      this.deps.send({ jsonrpc: "2.0", method: "hud.set_state", params: { state: "INTERACT" } });
+      this.setView({ state: "INTERACT", message: this.view.message, label: this.view.label });
+    }
   }
 
   /** Primary click on the dot/pill (not a drag). */
@@ -69,6 +100,12 @@ export class Hud {
     this.deps.send(confirmResponse(this.view.requestId, approved));
   }
 
+  submitInput(text: string, source: "typed" | "chip" = "typed") {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.deps.send(userInput(trimmed, source));
+  }
+
   private setView(next: Omit<HudView, "connected">) {
     const prev = this.view.state;
     this.view = { ...next, connected: this.view.connected };
@@ -77,9 +114,11 @@ export class Hud {
   }
 
   render() {
-    const { state, label, summary, connected } = this.view;
+    const { state, label, summary, message, choices, attention, locked, connected } = this.view;
     this.root.dataset.state = state;
     this.root.dataset.connected = String(connected);
+    this.root.dataset.locked = String(Boolean(locked));
+    this.root.dataset.attention = String(Boolean(attention));
     const title = connected ? `Puni — ${state.toLowerCase()}` : "Puni — daemon offline";
     this.root.title = label ? `${title}: ${label}` : title;
     switch (state) {
@@ -95,6 +134,7 @@ export class Hud {
         this.root.innerHTML = `<div class="pill" data-hit>
           <span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
           <span class="verb">${esc(label ?? "Working")}</span>
+          <button class="chat-btn" data-action="interact" aria-label="Open text card" title="Open text card">⌨</button>
           <button class="stop" data-action="stop" aria-label="Stop">■</button>
         </div>`;
         break;
@@ -107,6 +147,26 @@ export class Hud {
           </div>
         </div>`;
         break;
+      case "INTERACT": {
+        const chipsHtml = (choices ?? [])
+          .map((c) => `<button class="chip" data-action="chip" data-chip="${esc(c)}">${esc(c)}</button>`)
+          .join("");
+        this.root.innerHTML = `<div class="interact" role="dialog" aria-label="Puni Console">
+          <div class="i-head" data-hit>
+            <span class="i-title">${esc(label ?? "Puni")}</span>
+            <button class="i-close" data-action="close-interact" aria-label="Close">×</button>
+          </div>
+          <div class="i-body">${esc(message ?? "Command Puni in English, हिंदी, or Hinglish…")}</div>
+          ${chipsHtml ? `<div class="i-chips">${chipsHtml}</div>` : ""}
+          <form class="i-form" data-action="form">
+            <input class="i-input" type="text" maxlength="500" placeholder="Type command or PIN…" autocomplete="off" />
+            <button class="i-send" type="submit" aria-label="Send">↵</button>
+          </form>
+        </div>`;
+        const inp = this.root.querySelector<HTMLInputElement>(".i-input");
+        inp?.focus();
+        break;
+      }
     }
   }
 }

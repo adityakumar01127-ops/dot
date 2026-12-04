@@ -1,15 +1,13 @@
-"""Hybrid Wake + 10s Follow-up Voice Router driving the Multimodal AgentLoop.
+"""Multilingual + Admin-Biometric Voice & Text Router driving `AgentLoop`.
 
-Activation rules (eliminates random background chatter false triggers):
-1. Always active for `"stop"` / `"abort"` when busy, and `"confirm"` / `"cancel"` during a Tier 2 gate.
-2. When `DORMANT`: activates ONLY if the utterance contains a wake phrase
-   (`"hey puni"`, `"hi puni"`, `"ok puni"`, `"puni"`, plus common Whisper variants)
-   OR if the user clicked the floating dot (`LISTENING`) / is inside the 10-second
-   active follow-up window after an agent turn.
-3. Every accepted command runs through `AgentLoop` (live Accessibility Tree +
-   live screenshot + multi-step reasoning) and opens a 10s `LISTENING` follow-up
-   window so chained commands ("Open Photos" -> "Select first photo" -> "Share it")
-   work naturally without repeating "Hey Puni".
+Security & UX guarantees:
+1. Unknown speaker (`band == "stranger"`): Silent Shield — sets `locked=True` red
+   dot badge, records encrypted audit entry, executes nothing, makes zero noise.
+2. Uncertain speaker (`band == "uncertain"`): Prompts macOS Touch ID or PIN in
+   the `INTERACT` card and resumes the pending command once verified.
+3. Live HUD Voice Enrollment: Say "Hey Puni, enroll my voice" (or type "enroll voice"
+   in `INTERACT`) to record 3 multilingual phrases directly into `~/.puni/vault.enc`.
+4. Multilingual wake, confirm, cancel, and stop across English, Hinglish, and हिंदी.
 """
 from __future__ import annotations
 
@@ -17,43 +15,82 @@ import asyncio
 import logging
 import re
 import time
-from typing import Optional
+from typing import Callable, Optional, Sequence
 
 from .planner.agent import AgentLoop
 from .planner.providers import PlannerProvider, make_planner
 from .runtime import PuniRuntime
 from .safety.tiers import ActionSpec
+from .security.memory import AdminBehaviorStore
+from .security.speaker_id import AdminAuthGate, SpeakerCheck
+from .security.touch_id import verify_device_owner
+from .security.vault import AdminVault
 
 log = logging.getLogger(__name__)
 
 _WAKE_PREFIX_RE = re.compile(
-    r"^(?:hey|hi|hello|okay|ok|yo)?\s*(?:puni|puny|pooni|pony|hepuni|he\s+puni|hay\s+puni)[\s,.:;!?-]*",
+    r"^(?:hey|hi|hello|okay|ok|yo|suno|अरे|हे|सुनो)?\s*"
+    r"(?:puni|puny|pooni|pony|hepuni|he\s+puni|hay\s+puni|पुनी|पूनी)[\s,.:;!?।-]*",
     re.IGNORECASE,
 )
 _WAKE_ANYWHERE_RE = re.compile(
-    r"\b(?:hey\s+puni|hi\s+puni|ok\s+puni|hepuni|puni)\b[\s,.:;!?-]*",
+    r"(?:\b(?:hey\s+puni|hi\s+puni|ok\s+puni|suno\s+puni|hepuni|puni)\b|पुनी|पूनी)[\s,.:;!?।-]*",
     re.IGNORECASE,
 )
-_CONFIRM_WORDS = frozenset({"confirm", "approve", "yes", "allow", "proceed"})
-_DENY_WORDS = frozenset({"cancel", "deny", "no", "reject"})
-_STOP_WORDS = frozenset({"stop", "abort", "halt", "sleep", "go to sleep", "nevermind", "never mind"})
+
+_CONFIRM_WORDS = frozenset({
+    "confirm", "approve", "yes", "allow", "proceed",
+    "haan", "ha", "han", "ji", "हां", "हाँ", "जी",
+})
+_CONFIRM_PHRASES = ("kar do", "bhej do", "kr do", "कर दो", "भेज दो")
+
+_DENY_WORDS = frozenset({
+    "cancel", "deny", "no", "reject",
+    "nahi", "nahin", "na", "नहीं", "ना", "कैंसिल",
+})
+_DENY_PHRASES = ("mat karo", "mat bhejo", "मत करो", "मत भेजो")
+
+_STOP_WORDS = frozenset({
+    "stop", "abort", "halt", "sleep", "ruko", "बस", "रुको",
+})
+_STOP_PHRASES = (
+    "go to sleep", "nevermind", "never mind",
+    "ruk jao", "band karo", "रुक जाओ", "बंद करो",
+)
+
 _DELETE_TEST_RE = re.compile(r"\bdelete\s+(?:the\s+)?(?:test|demo)\s+file\b", re.IGNORECASE)
+_ENROLL_RE = re.compile(r"\b(?:enroll|register|save)\s+(?:my\s+)?(?:admin\s+)?voice\b", re.IGNORECASE)
+_GUEST_ON_RE = re.compile(r"\b(?:allow|enable|start)\s+guest(?:\s+mode|\s+access)?\b", re.IGNORECASE)
+_LOCK_RE = re.compile(r"\block\s+puni\b", re.IGNORECASE)
+
+_ENROLL_PROMPTS = [
+    "Phrase 1/3 (English): Speak naturally — “Hey Puni, open my workspace and check updates.”",
+    "Phrase 2/3 (Hinglish): Speak naturally — “Hey Puni, Photos kholo aur pehli photo dikhao.”",
+    "Phrase 3/3 (Security): Speak naturally — “Mera device sirf mere aawaz se chalna chahiye.”",
+]
 
 
 def _normalize(text: str) -> str:
-    return re.sub(r"[^\w\s.,!?'-]", "", text).strip(" .,-!?")
+    return re.sub(r"[^\w\s.,!?'\u0900-\u097F।-]", "", text).strip(" .,-!?।")
+
+
+def _matches_any(lower: str, words: frozenset[str], phrases: tuple[str, ...]) -> bool:
+    tokens = set(lower.split())
+    if tokens & words:
+        return True
+    return any(p in lower for p in phrases)
 
 
 def extract_wake_command(text: str) -> tuple[bool, str]:
-    """Return (has_wake_phrase, stripped_command)."""
+    """Return (has_wake_phrase, stripped_command) across English, Hinglish, and हिंदी."""
     m = _WAKE_PREFIX_RE.match(text)
     if m and m.end() > 0:
-        return True, text[m.end() :].strip(" .,-!?")
+        return True, text[m.end() :].strip(" .,-!?।")
     m2 = _WAKE_ANYWHERE_RE.search(text)
     if m2:
-        rest = (text[: m2.start()] + " " + text[m2.end() :]).strip(" .,-!?")
+        rest = (text[: m2.start()] + " " + text[m2.end() :]).strip(" .,-!?।")
         return True, rest
-    return False, text.strip(" .,-!?")
+    return False, text.strip(" .,-!?।")
 
 
 class VoiceIntentRouter:
@@ -61,17 +98,30 @@ class VoiceIntentRouter:
         self,
         rt: PuniRuntime,
         planner: Optional[PlannerProvider] = None,
+        vault: Optional[AdminVault] = None,
+        auth_gate: Optional[AdminAuthGate] = None,
+        memory: Optional[AdminBehaviorStore] = None,
+        samples_provider: Optional[Callable[[], Sequence[float]]] = None,
+        owner_verifier: Callable[[str], asyncio.Future | object] = verify_device_owner,
         followup_window_s: float = 10.0,
         require_wake_when_dormant: bool = True,
     ) -> None:
         self.rt = rt
-        self.agent = AgentLoop(rt, planner or make_planner())
+        self.vault = vault
+        self.auth_gate = auth_gate
+        self.memory = memory or (AdminBehaviorStore(vault) if vault else None)
+        self.samples_provider = samples_provider
+        self._owner_verifier = owner_verifier
+        self.agent = AgentLoop(rt, planner or make_planner(), memory=self.memory)
         self.followup_window_s = followup_window_s
         self.require_wake_when_dormant = require_wake_when_dormant
         self._active_until: float = 0.0
         self._followup_timer: Optional[asyncio.Task] = None
         self._bg_tasks: set[asyncio.Task] = set()
+        self._pending_uncertain_goal: Optional[str] = None
+        self._enroll_buffer: Optional[list[list[float]]] = None
         self.rt.on_client_state_change = self._on_client_state_change
+        self.rt.on_user_input = self.on_user_input
 
     def _spawn(self, coro) -> asyncio.Task:
         t = asyncio.create_task(coro)
@@ -80,14 +130,14 @@ class VoiceIntentRouter:
         return t
 
     def _on_client_state_change(self, state: str) -> None:
-        if state == "LISTENING":
+        if state in {"LISTENING", "INTERACT"}:
             self.open_followup_window(max(self.followup_window_s, 12.0))
         elif state == "DORMANT":
             self.close_followup_window()
 
     @property
     def in_followup_window(self) -> bool:
-        return time.monotonic() < self._active_until or self.rt.hud.state == "LISTENING"
+        return time.monotonic() < self._active_until or self.rt.hud.state in {"LISTENING", "INTERACT"}
 
     def open_followup_window(self, duration_s: Optional[float] = None) -> None:
         dur = duration_s if duration_s is not None else self.followup_window_s
@@ -110,20 +160,149 @@ class VoiceIntentRouter:
         except asyncio.CancelledError:
             return
 
+    async def _check_speaker(self) -> SpeakerCheck:
+        if self.auth_gate is None or self.samples_provider is None:
+            return SpeakerCheck(verified=True, band="unenrolled", score=1.0)
+        samples = self.samples_provider()
+        if not samples:
+            return SpeakerCheck(verified=True, band="unenrolled", score=1.0)
+        return await asyncio.to_thread(self.auth_gate.verify_samples, samples)
+
+    # --- Typed & Chip input from the INTERACT card -----------------------------
+    async def on_user_input(self, text: str, source: str = "typed") -> None:
+        clean = text.strip()
+        if not clean:
+            return
+        lower = clean.lower()
+
+        if lower == "cancel":
+            self._pending_uncertain_goal = None
+            self._enroll_buffer = None
+            await self.rt.set_state("DORMANT")
+            return
+
+        if lower == "touch id unlock":
+            ok = await self._owner_verifier("Unlock Puni Admin Session")  # type: ignore[misc]
+            if ok and self.auth_gate is not None:
+                self.auth_gate.mark_owner_authenticated(180.0)
+                pending = self._pending_uncertain_goal
+                self._pending_uncertain_goal = None
+                if pending:
+                    self._start_goal(pending, input_source="voice")
+                else:
+                    await self.rt.set_state("LISTENING", label="Admin unlocked")
+                    self.open_followup_window(12.0)
+            else:
+                await self.rt.set_state("DORMANT", label="Unlock cancelled", locked=True)
+            return
+
+        # PIN unlock check
+        if clean.isdigit() and self.vault is not None and self.vault.has_pin():
+            if self.vault.verify_pin(clean):
+                if self.auth_gate is not None:
+                    self.auth_gate.mark_owner_authenticated(180.0)
+                pending = self._pending_uncertain_goal
+                self._pending_uncertain_goal = None
+                if pending:
+                    self._start_goal(pending, input_source="voice")
+                else:
+                    await self.rt.set_state("INTERACT", label="Admin Unlocked", message="PIN verified. Ready.")
+                return
+            if self._pending_uncertain_goal is not None:
+                self.vault.record_audit(actor="stranger", event="bad_pin")
+                await self.rt.set_state("INTERACT", label="Invalid PIN", message="Incorrect PIN. Try again or tap Touch ID Unlock.", choices=["Touch ID Unlock", "Cancel"], attention=True)
+                return
+
+        if _ENROLL_RE.search(lower) or lower == "enroll voice":
+            await self._begin_voice_enrollment()
+            return
+
+        if self.memory is not None:
+            self.memory.observe_utterance(clean)
+        self._start_goal(clean, input_source=source)
+
+    async def _begin_voice_enrollment(self) -> None:
+        if self.vault is not None and self.vault.is_voice_enrolled:
+            ok = await self._owner_verifier("Re-enroll Puni Admin Voiceprint")  # type: ignore[misc]
+            if not ok:
+                await self.rt.set_state("DORMANT", label="Enrollment denied", locked=True)
+                return
+        self._enroll_buffer = []
+        await self.rt.set_state(
+            "INTERACT",
+            label="Voice Enrollment (1/3)",
+            message=_ENROLL_PROMPTS[0],
+            choices=["Cancel"],
+            attention=True,
+        )
+
+    async def _handle_enrollment_step(self) -> None:
+        assert self._enroll_buffer is not None
+        if self.auth_gate is None or self.samples_provider is None or self.vault is None:
+            self._enroll_buffer = None
+            return
+        samples = self.samples_provider()
+        if len(samples) < 16_000:  # require >= 1.0s of real speech
+            idx = len(self._enroll_buffer)
+            await self.rt.set_state(
+                "INTERACT",
+                label=f"Too short ({idx + 1}/3)",
+                message=f"Please speak a full sentence (~3s).\n{_ENROLL_PROMPTS[idx]}",
+                choices=["Cancel"],
+                attention=True,
+            )
+            return
+        emb = await asyncio.to_thread(self.auth_gate.extract_embedding, samples)
+        self._enroll_buffer.append(emb)
+        step = len(self._enroll_buffer)
+        if step < 3:
+            await self.rt.set_state(
+                "INTERACT",
+                label=f"Voice Enrollment ({step + 1}/3)",
+                message=_ENROLL_PROMPTS[step],
+                choices=["Cancel"],
+                attention=True,
+            )
+            return
+        self.vault.save_voice_embeddings(self._enroll_buffer)
+        self.vault.record_audit(actor="admin", event="voice_enrolled_hud", detail="3 phrases")
+        self._enroll_buffer = None
+        msg = "Admin voiceprint encrypted & active. Puni now responds exclusively to your voice."
+        await self.rt.set_state("INTERACT", label="Admin Voice Locked ✓", message=msg)
+        if self.rt.tts is not None:
+            await self.rt.tts.speak("Admin voice locked. Ready.")
+
+    # --- Spoken transcript handler ---------------------------------------------
     async def on_transcript(self, text: str, is_final: bool, confidence: Optional[float]) -> None:
         await self.rt.emit_transcript(text, is_final, confidence)
         if not is_final:
             return
 
         clean = _normalize(text)
-        lower = re.sub(r"[^\w\s]", "", clean).strip().lower()
+        lower = re.sub(r"[^\w\s\u0900-\u097F]", "", clean).strip().lower()
         log.info("voice transcript: %r (clean=%r, conf=%s, state=%s)", text, clean, confidence, self.rt.hud.state)
 
         if not lower:
             return
 
-        # 1. Voice stop / sleep works anytime
-        if lower in _STOP_WORDS:
+        # Active live enrollment wizard captures the 3 enrollment phrases directly
+        if self._enroll_buffer is not None:
+            if _matches_any(lower, _DENY_WORDS, _DENY_PHRASES):
+                self._enroll_buffer = None
+                await self.rt.set_state("DORMANT")
+                return
+            await self._handle_enrollment_step()
+            return
+
+        # 1. Stop / Ruko / Band karo — verify Admin if voiceprint is enrolled so strangers can't sabotage tasks?
+        # Safety invariant: stopping runaway actions is fail-safe, so stop is allowed if Admin or unenrolled.
+        if lower in _STOP_WORDS or any(lower == p for p in _STOP_PHRASES):
+            chk = await self._check_speaker()
+            if chk.band == "stranger":
+                if self.vault:
+                    self.vault.record_audit(actor="stranger", event="stop_rejected", speaker_score=chk.score)
+                await self.rt.set_state("DORMANT", label="Admin voice required", locked=True)
+                return
             self.close_followup_window()
             await self.rt.interrupt("voice")
             return
@@ -131,30 +310,84 @@ class VoiceIntentRouter:
         # 2. Voice confirmation / denial during an active Tier 2 CONFIRM gate
         pending = self.rt.gate.pending_ids
         if pending:
-            words = set(lower.split())
-            if words & _CONFIRM_WORDS:
-                self.rt.gate.resolve(pending[0], True)
-                return
-            if words & _DENY_WORDS:
-                self.rt.gate.resolve(pending[0], False)
-                return
+            is_confirm = _matches_any(lower, _CONFIRM_WORDS, _CONFIRM_PHRASES)
+            is_deny = _matches_any(lower, _DENY_WORDS, _DENY_PHRASES)
+            if is_confirm or is_deny:
+                chk = await self._check_speaker()
+                # Guests and strangers can NEVER voice-approve Tier 2 destructive actions!
+                if is_confirm and chk.band not in {"admin", "unenrolled"}:
+                    if self.vault:
+                        self.vault.record_audit(
+                            actor=chk.band, event="tier2_voice_confirm_blocked", speaker_score=chk.score
+                        )
+                    return
+                self.rt.gate.resolve(pending[0], bool(is_confirm and not is_deny))
             return
 
-        # 3. Hybrid Wake Gate: require "Hey Puni" ONLY when DORMANT and outside follow-up window
+        # 3. Hybrid Wake Gate: require wake phrase ONLY when DORMANT and outside follow-up window
         woke, command = extract_wake_command(clean)
         if self.require_wake_when_dormant and not woke and not self.in_followup_window:
             log.info("ignoring ambient speech while DORMANT (no wake phrase): %r", clean)
             return
 
-        # User said just "Hey Puni" with no command -> open 12s LISTENING window!
+        # 4. Deterministic Admin Speaker Biometric Gate (enforced BEFORE any LLM or OS call!)
+        chk = await self._check_speaker()
+        if chk.band == "stranger":
+            log.warning("SILENT SHIELD: blocked non-admin voice (score=%.3f): %r", chk.score, clean)
+            if self.vault is not None:
+                self.vault.record_audit(
+                    actor="stranger", event="voice_rejected", speaker_score=chk.score, detail=clean
+                )
+            await self.rt.set_state("DORMANT", label="Admin voice required", locked=True)
+            return
+
+        goal = command if woke else clean
+
+        if chk.band == "uncertain":
+            log.info("uncertain speaker score=%.3f; requesting Touch ID or PIN", chk.score)
+            self._pending_uncertain_goal = goal or None
+            if self.vault is not None:
+                self.vault.record_audit(
+                    actor="uncertain", event="secondary_auth_prompted", speaker_score=chk.score, detail=clean
+                )
+            await self.rt.set_state(
+                "INTERACT",
+                label="Verify Admin",
+                message="Voice unclear (background noise?). Tap Touch ID Unlock or enter Admin PIN.",
+                choices=["Touch ID Unlock", "Cancel"],
+                attention=True,
+            )
+            return
+
+        if self.vault is not None and goal:
+            self.vault.record_audit(actor=chk.band, event="voice_command", speaker_score=chk.score, detail=goal)
+
+        # Admin said just "Hey Puni" / "सुनो पुनी" -> open 12s LISTENING window
         if woke and not command:
             await self.rt.set_state("LISTENING", label="Listening…")
             self.open_followup_window(12.0)
             return
 
-        goal = command if woke else clean
+        # 5. Built-in Admin security commands
+        if _ENROLL_RE.search(goal):
+            await self._begin_voice_enrollment()
+            return
 
-        # 4. Built-in dry-run Tier 2 test phrase
+        if _GUEST_ON_RE.search(goal) and chk.band in {"admin", "unenrolled"} and self.auth_gate is not None:
+            self.auth_gate.grant_guest_window(10.0)
+            await self.rt.set_state("INTERACT", label="Guest Mode (10m)", message="Temporary guest access enabled for 10 minutes (Tier 2 actions remain locked).")
+            if self.rt.tts is not None:
+                await self.rt.tts.speak("Guest mode enabled for ten minutes.")
+            return
+
+        if _LOCK_RE.search(goal) and self.auth_gate is not None:
+            self.auth_gate.revoke_guest_window()
+            await self.rt.set_state("DORMANT", label="Admin Locked")
+            if self.rt.tts is not None:
+                await self.rt.tts.speak("Puni locked.")
+            return
+
+        # 6. Safe dry-run Tier 2 test phrase
         if _DELETE_TEST_RE.search(goal):
             action = ActionSpec(
                 kind="file.delete",
@@ -164,7 +397,11 @@ class VoiceIntentRouter:
             self._spawn(self.rt.router.execute(action))
             return
 
-        # 5. Cancel any previous running goal (barge-in replacement) and run the new multi-step goal
+        if self.memory is not None:
+            self.memory.observe_utterance(goal)
+        self._start_goal(goal, input_source="voice")
+
+    def _start_goal(self, goal: str, *, input_source: str) -> None:
         for t in list(self.rt.barge_in.active_llm_tasks):
             t.cancel()
         if self._followup_timer and not self._followup_timer.done():
@@ -172,11 +409,13 @@ class VoiceIntentRouter:
 
         async def _run_agent() -> None:
             try:
-                outcome = await self.agent.run_goal(goal)
-                if outcome in {"done", "cannot_complete", "max_steps"} and self.followup_window_s > 0:
+                outcome = await self.agent.run_goal(goal, input_source=input_source)
+                if outcome == "interact_open":
+                    self.open_followup_window(max(self.followup_window_s, 15.0))
+                elif outcome in {"done", "cannot_complete", "max_steps"} and self.followup_window_s > 0:
                     await self.rt.set_state("LISTENING", label="Listening…")
                     self.open_followup_window(self.followup_window_s)
-                elif self.rt.hud.state != "CONFIRM":
+                elif self.rt.hud.state not in {"CONFIRM", "INTERACT"}:
                     await self.rt.set_state("DORMANT")
             except asyncio.CancelledError:
                 raise

@@ -30,6 +30,10 @@ def main() -> None:
     from .os_control.null import NullAdapter
 
     rt = PuniRuntime(adapter=NullAdapter() if args.null_os else default_adapter())
+    if not args.voice:
+        from .voice_router import VoiceIntentRouter
+
+        VoiceIntentRouter(rt)
     uvicorn.run(create_app(rt, voice=args.voice, debug=args.debug), host=HOST, port=args.port, log_level="info")
 
 

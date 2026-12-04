@@ -1,4 +1,4 @@
-"""Structured output schema for Puni's screen-watching multimodal planner."""
+"""Structured output schema for Puni's screen-watching, multilingual personal agent."""
 from __future__ import annotations
 
 import copy
@@ -16,6 +16,14 @@ ActionKind = Literal[
     "key.press",
     "scroll",
     "wait",
+    "file.search",
+    "file.open",
+    "file.reveal",
+    "clipboard.read",
+    "clipboard.write",
+    "system.status",
+    "system.control",
+    "shell.exec",
 ]
 
 
@@ -23,7 +31,7 @@ class PlannedAction(BaseModel):
     kind: ActionKind = Field(description="OS action primitive to execute.")
     app: Optional[str] = Field(
         default=None,
-        description="Application name for app.open (e.g. 'YouTube', 'Photos', 'Spotify', 'Safari'). Always prefer app.open over url.open unless the user explicitly asks for a website URL.",
+        description="Application name for app.open (e.g. 'YouTube', 'Photos', 'Spotify', 'Safari'). Prefer app.open over url.open unless a web URL is explicitly needed.",
     )
     url: Optional[str] = Field(default=None, description="https:// URL for url.open.")
     element_id: Optional[int] = Field(
@@ -34,19 +42,19 @@ class PlannedAction(BaseModel):
         default=None,
         ge=0,
         le=1000,
-        description="Horizontal screen coordinate normalized 0..1000 (0=left, 1000=right) from the screenshot when element_id is not available.",
+        description="Horizontal screen coordinate normalized 0..1000 (0=left, 1000=right) from the screenshot when element_id is unavailable.",
     )
     y_norm: Optional[int] = Field(
         default=None,
         ge=0,
         le=1000,
-        description="Vertical screen coordinate normalized 0..1000 (0=top, 1000=bottom) from the screenshot when element_id is not available.",
+        description="Vertical screen coordinate normalized 0..1000 (0=top, 1000=bottom) from the screenshot when element_id is unavailable.",
     )
     target_label: Optional[str] = Field(
         default=None,
-        description="Short human label of the clicked/typed UI target (e.g. 'Search input', 'Photo 1', 'Share button', 'Send').",
+        description="Short human label of the UI target (e.g. 'Search input', 'Photo 1', 'Share button', 'Send').",
     )
-    text: Optional[str] = Field(default=None, description="Text to type when kind == 'type.text'.")
+    text: Optional[str] = Field(default=None, description="Text to type or copy to clipboard.")
     clear_before_typing: Optional[bool] = Field(
         default=False, description="Select-all and delete existing text before typing."
     )
@@ -68,28 +76,60 @@ class PlannedAction(BaseModel):
     wait_seconds: Optional[float] = Field(
         default=None, description="Seconds to wait (0.5..4.0) when kind == 'wait'."
     )
+    file_query: Optional[str] = Field(
+        default=None, description="Filename/keyword for file.search across Downloads/Desktop/Documents."
+    )
+    file_path: Optional[str] = Field(
+        default=None, description="Path inside the user's home folder for file.open or file.reveal."
+    )
+    system_command: Optional[str] = Field(
+        default=None,
+        description="For system.control: 'volume_set', 'volume_up', 'volume_down', 'mute', 'unmute', 'play_pause', 'next_track', 'prev_track', 'dark_mode_toggle', 'fullscreen', 'minimize'.",
+    )
+    system_value: Optional[int] = Field(
+        default=None, description="Integer value (0..100) when system_command == 'volume_set'."
+    )
+    shell_command: Optional[str] = Field(
+        default=None, description="Shell command for shell.exec (Tier 2 — requires explicit Admin confirmation)."
+    )
     require_confirmation: Optional[bool] = Field(
         default=False,
-        description="Set true if this step deletes files/photos, sends an external message/email/post, enters a password, or submits a payment.",
+        description="Set true if this step deletes files/photos, sends an external message/email/post, runs shell commands, enters a password, or submits a payment.",
     )
 
 
 class StepPlan(BaseModel):
     thought: str = Field(
-        description="Concise observation of the current active window/screenshot and why the chosen next step moves toward the goal."
+        description="Concise observation of the active window/screenshot and why the chosen step moves toward the Admin's goal."
     )
-    status: Literal["continue", "done", "cannot_complete"] = Field(
-        description="'continue' to execute `action` and inspect the updated screen; 'done' ONLY once the screen confirms the entire user request is finished; 'cannot_complete' if impossible."
+    status: Literal["continue", "done", "ask_admin", "cannot_complete"] = Field(
+        description="'continue' to execute `action` and inspect updated screen; 'done' ONLY once the screen confirms completion; 'ask_admin' when needing Admin clarification, login/OTP, or choice; 'cannot_complete' if blocked."
     )
     hud_verb: str = Field(
-        description="2-5 word status shown in the 180px HUD pill (e.g. 'Opening YouTube', 'Searching Godzilla', 'Selecting photo')."
+        description="2-5 word live status for the 180px HUD pill (e.g. 'Opening YouTube', 'Searching Godzilla', 'Selecting photo')."
     )
     spoken_summary: Optional[str] = Field(
         default=None,
-        description="Optional brief 1-sentence spoken feedback when status is 'done' or 'cannot_complete'.",
+        description="Short, natural 1-sentence voice response (<= 18 words) in the Admin's language (English, Hinglish, or हिंदी) when status is 'done', 'ask_admin', or 'cannot_complete'. Omit long URLs/paths here.",
+    )
+    detail_message: Optional[str] = Field(
+        default=None,
+        description="Optional structured text shown in the 320x190 INTERACT card (use for file paths, URLs, lists, answers, or disambiguation questions).",
+    )
+    choices: Optional[list[str]] = Field(
+        default=None,
+        description="Up to 4 short clickable/speakable option chips (<= 32 chars each) when status == 'ask_admin'.",
+    )
+    needs_attention: Optional[bool] = Field(
+        default=False,
+        description="True when the screen shows a login wall, 2FA/OTP, CAPTCHA (never solve CAPTCHAs—hand off to Admin!), or requires Admin decision.",
+    )
+    learned_preference: Optional[str] = Field(
+        default=None,
+        description="If the Admin stated a lasting personal preference or correction (e.g. 'Always open YouTube desktop app'), summarize it in one short sentence to remember.",
     )
     action: Optional[PlannedAction] = Field(
-        default=None, description="Required when status == 'continue'; omit when 'done'."
+        default=None, description="Required when status == 'continue'; omit otherwise."
     )
 
 

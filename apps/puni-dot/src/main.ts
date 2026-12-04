@@ -25,12 +25,19 @@ socket = new HudSocket({
 });
 socket.start();
 
-// Global kill switch is registered natively (Rust) and forwarded here.
+// Global kill switch & quick-interact card shortcuts forwarded from Rust.
 listen("puni://kill", () => hud.kill("hotkey"));
+listen("puni://interact", () => hud.toggleInteract());
 
 invoke<{ active: string | null; error: string | null }>("shortcut_status").then((s) => {
   if (s.error) console.error("puni: kill-switch hotkey problem:", s.error);
   if (s.active) root.dataset.killswitch = s.active;
+});
+
+// Right-clicking the dot/ring opens the compact INTERACT text card.
+root.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  hud.toggleInteract();
 });
 
 // --- click vs. drag ----------------------------------------------------------
@@ -40,7 +47,7 @@ let down: { x: number; y: number } | null = null;
 root.addEventListener("mousedown", (e) => {
   if (e.button !== 0) return;
   const t = e.target as HTMLElement;
-  if (t.closest("[data-action]")) return; // buttons handle themselves
+  if (t.closest("[data-action], input, form")) return;
   if (!t.closest("[data-hit]")) return;
   down = { x: e.screenX, y: e.screenY };
 });
@@ -55,15 +62,27 @@ root.addEventListener("mousemove", (e) => {
 
 root.addEventListener("mouseup", (e) => {
   const t = e.target as HTMLElement;
-  if (down && t.closest("[data-hit]")) hud.click();
+  if (down && t.closest("[data-hit]") && hud.view.state !== "INTERACT") hud.click();
   down = null;
 });
 
 root.addEventListener("click", (e) => {
-  const action = (e.target as HTMLElement).closest<HTMLElement>("[data-action]")?.dataset.action;
+  const el = (e.target as HTMLElement).closest<HTMLElement>("[data-action]");
+  const action = el?.dataset.action;
   if (action === "stop") hud.kill("click");
   else if (action === "approve") hud.respond(true);
   else if (action === "cancel") hud.respond(false);
+  else if (action === "interact" || action === "close-interact") hud.toggleInteract();
+  else if (action === "chip" && el?.dataset.chip) hud.submitInput(el.dataset.chip, "chip");
+});
+
+root.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const inp = root.querySelector<HTMLInputElement>(".i-input");
+  if (inp && inp.value.trim()) {
+    hud.submitInput(inp.value, "typed");
+    inp.value = "";
+  }
 });
 
 // After a drag ends, snap back to the right edge (Rust skips no-op moves, so no loop).
