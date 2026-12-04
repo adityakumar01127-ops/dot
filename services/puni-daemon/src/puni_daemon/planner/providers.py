@@ -87,12 +87,20 @@ class GeminiPlanner:
         self._schema = inline_json_schema(StepPlan)
 
     def _get_key(self) -> str:
+        from pathlib import Path
+        from dotenv import load_dotenv
+
         key = (
             self._explicit_key
             or os.environ.get("GEMINI_API_KEY")
             or os.environ.get("GOOGLE_API_KEY")
             or ""
         ).strip()
+        if not key:
+            repo_env = Path(__file__).resolve().parents[5] / ".env"
+            load_dotenv(repo_env, override=True)
+            load_dotenv(override=True)
+            key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
         if not key:
             raise PlannerConfigError(
                 "GEMINI_API_KEY is not set. Add `GEMINI_API_KEY=your_key` to /Users/adityakumar/puni/.env "

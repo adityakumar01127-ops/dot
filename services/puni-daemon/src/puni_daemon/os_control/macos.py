@@ -266,6 +266,13 @@ class MacOSAdapter:
         return out
 
     def _capture_screenshot_b64(self) -> tuple[Optional[str], Optional[str]]:
+        try:
+            Q = _quartz()
+            if hasattr(Q, "CGPreflightScreenCaptureAccess") and not Q.CGPreflightScreenCaptureAccess():
+                if hasattr(Q, "CGRequestScreenCaptureAccess"):
+                    Q.CGRequestScreenCaptureAccess()
+        except Exception:
+            pass
         with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
             path = Path(tmp.name)
         try:
