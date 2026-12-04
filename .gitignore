@@ -12,3 +12,6 @@ gen/
 .env.*
 !.env.example
 live_trace.jsonl
+.swiftpm/
+.gradle/
+apps/dot-android/app/build/
