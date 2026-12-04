@@ -280,3 +280,19 @@ def test_web_search_photos_and_overlay_skip():
     assert classify(s_play) is Tier.T1
     assert classify(s_ph) is Tier.T1
     assert classify(s_sh) is Tier.T1 and s_sh.args["method"] == "airdrop"
+
+
+async def test_local_fast_path_executes_without_cloud_planner():
+    adapter = NullAdapter()
+    rt = DotRuntime(adapter=adapter)
+    planner = CustomStepPlanner(StepPlan(thought="should-not-run", status="done", hud_verb="No"))
+    vr = VoiceIntentRouter(rt, planner=planner, followup_window_s=0.2)
+
+    await vr.on_transcript("Hey Dot, volume 40%", True, 0.96)
+    await vr.on_transcript("Hey Dot, close the current opened tab", True, 0.96)
+    await asyncio.sleep(0.05)
+
+    assert planner.goals == []  # 0 cloud VLM calls!
+    assert [a.kind for a in adapter.performed] == ["system.control", "key.press"]
+    assert adapter.performed[0].args == {"command": "volume_set", "value": 40}
+    assert adapter.performed[1].args == {"key": "w", "modifiers": ["cmd"]}

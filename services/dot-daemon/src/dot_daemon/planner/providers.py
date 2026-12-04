@@ -190,7 +190,7 @@ class GeminiPlanner:
                 if "429" in msg or "too_many_requests" in msg.lower():
                     self._cooldown_until[candidate] = time.monotonic() + 600.0
                     log.warning("model %s hit 429 quota (%d ms); failing over", candidate, dt_ms)
-                elif "503" in msg or "404" in msg or "timeout" in msg.lower() or "timed out" in msg.lower():
+                elif any(k in msg.lower() for k in ("503", "404", "timeout", "timed out", "disconnected", "connection", "remoteprotocol")):
                     # Short 15s cooldown on transient spikes so healthy Flash models recover rapidly
                     self._cooldown_until[candidate] = time.monotonic() + 15.0
                     log.warning("model %s unavailable (%s); failing over", candidate, msg[:120])

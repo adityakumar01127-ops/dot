@@ -1,6 +1,6 @@
 """Structured telemetry recorder for live testing & evidence-based debugging.
 
-Writes secret-scrubbed JSONL events to `/Users/adityakumar/puni/live_trace.jsonl`
+Writes secret-scrubbed JSONL events to `live_trace.jsonl` at repo root
 (gitignored) so every voice turn, speaker score, VLM step, and OS action has
 millisecond proof. Never logs raw audio, screenshots, or API keys.
 """

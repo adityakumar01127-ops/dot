@@ -21,8 +21,8 @@ OnTranscript = Callable[[str, bool, Optional[float]], Awaitable[None]]
 
 PRE_ROLL_FRAMES = 10  # 200 ms kept before speech_start so the first syllable isn't clipped
 MAX_UTTERANCE_MS = 10_000
-BARGE_IN_SPEAKER_RMS = 0.045  # while TTS plays, ignore quiet speaker bleed below this RMS
-ECHO_TAIL_S = 0.28
+BARGE_IN_SPEAKER_RMS = 0.14  # while TTS plays, ignore speaker bleed below this RMS
+ECHO_TAIL_S = 1.00
 
 
 class VoicePipeline:
@@ -52,10 +52,15 @@ class VoicePipeline:
         pre_roll: list = []
         utterance: list = []
         async for frame in self.source.frames():
-            if self._in_echo_suppression(frame) and not self.gate.in_speech:
-                pre_roll.append(frame)
-                pre_roll = pre_roll[-PRE_ROLL_FRAMES:]
-                continue
+            if self._in_echo_suppression(frame):
+                if self.barge_in.tts is not None and self.barge_in.tts.is_playing:
+                    # Only keep pre-roll while speaking; discard tail bleed after TTS ends
+                    pre_roll.append(frame)
+                    pre_roll = pre_roll[-PRE_ROLL_FRAMES:]
+                else:
+                    pre_roll.clear()
+                if not self.gate.in_speech:
+                    continue
 
             p = self.prob(frame)
             event = self.gate.process(p) if p is not None else None

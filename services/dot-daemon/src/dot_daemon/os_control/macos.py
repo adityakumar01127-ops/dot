@@ -226,6 +226,8 @@ class MacOSAdapter:
         app = NSWorkspace.sharedWorkspace().frontmostApplication()
         name = str(app.localizedName()) if app else None
         pid = int(app.processIdentifier()) if app else None
+        if name in _OVERLAY_OWNERS:
+            return WindowInfo(app_name=None, pid=None, title=None)
         title = self._ax_focused_title(pid) if pid is not None else None
         return WindowInfo(app_name=name, pid=pid, title=title)
 

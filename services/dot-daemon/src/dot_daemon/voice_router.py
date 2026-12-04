@@ -68,6 +68,13 @@ _ENROLL_RE = re.compile(r"\b(?:enroll|register|save)\s+(?:my\s+)?(?:admin\s+)?vo
 _GUEST_ON_RE = re.compile(r"\b(?:allow|enable|start)\s+guest(?:\s+mode|\s+access)?\b", re.IGNORECASE)
 _LOCK_RE = re.compile(r"\block\s+dot\b", re.IGNORECASE)
 
+# Zero-latency deterministic shortcuts (execute cleanly without burning cloud VLM quota)
+_CLOSE_TAB_RE = re.compile(r"^(?:please\s+)?close\s+(?:the\s+|this\s+)?(?:current\s+)?(?:opened\s+|open\s+)?(?:tab|window)\b", re.IGNORECASE)
+_VOL_PCT_RE = re.compile(r"\b(?:set\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*%?", re.IGNORECASE)
+_MUTE_RE = re.compile(r"^(?:mute|chup|silent)(?:\s+(?:volume|audio|sound))?$", re.IGNORECASE)
+_UNMUTE_RE = re.compile(r"^(?:unmute)(?:\s+(?:volume|audio|sound))?$", re.IGNORECASE)
+_MEDIA_PAUSE_RE = re.compile(r"^(?:pause|play|resume)(?:\s+(?:video|music|song|media|playback))?$", re.IGNORECASE)
+
 _ENROLL_PROMPTS = [
     "Phrase 1/3 (English): Speak naturally — “Hey Dot, open my workspace and check updates.”",
     "Phrase 2/3 (Hinglish): Speak naturally — “Hey Dot, Photos kholo aur pehli photo dikhao.”",
@@ -435,9 +442,30 @@ class VoiceIntentRouter:
             self._spawn(self.rt.router.execute(action))
             return
 
+        # 7. Zero-latency deterministic local fast-path (avoids burning cloud quota on simple OS commands)
+        fast = self._try_local_fast_action(goal)
+        if fast is not None:
+            self._spawn(self.rt.router.execute(fast))
+            return
+
         if self.memory is not None:
             self.memory.observe_utterance(goal)
         self._start_goal(goal, input_source="voice")
+
+    def _try_local_fast_action(self, goal: str) -> Optional[ActionSpec]:
+        if _CLOSE_TAB_RE.match(goal):
+            return ActionSpec(kind="key.press", target_label="Closing tab", args={"key": "w", "modifiers": ["cmd"]})
+        m_vol = _VOL_PCT_RE.search(goal)
+        if m_vol:
+            v = max(0, min(int(m_vol.group(1)), 100))
+            return ActionSpec(kind="system.control", target_label=f"Volume {v}%", args={"command": "volume_set", "value": v})
+        if _MUTE_RE.match(goal):
+            return ActionSpec(kind="system.control", target_label="Muting audio", args={"command": "mute"})
+        if _UNMUTE_RE.match(goal):
+            return ActionSpec(kind="system.control", target_label="Unmuting audio", args={"command": "unmute"})
+        if _MEDIA_PAUSE_RE.match(goal):
+            return ActionSpec(kind="system.control", target_label="Play / Pause", args={"command": "play_pause"})
+        return None
 
     def _start_goal(self, goal: str, *, input_source: str) -> None:
         for t in list(self.rt.barge_in.active_llm_tasks):

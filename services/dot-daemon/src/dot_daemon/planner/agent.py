@@ -198,6 +198,15 @@ class AgentLoop:
                 raise
             except Exception as e:
                 log.exception("planner step %d failed", step_idx)
+                msg = str(e).lower()
+                if "429" in msg or "503" in msg or "timeout" in msg or "disconnected" in msg:
+                    await self.rt.set_state(
+                        "INTERACT",
+                        label="Cloud Busy",
+                        message="Gemini is temporarily overloaded (429/503). Retry in a moment or enable local Ollama fallback in .env.",
+                        attention=True,
+                    )
+                    return "interact_open"
                 await self.rt.set_state("ACTING", label=f"Agent error: {type(e).__name__}"[:48])
                 await asyncio.sleep(2.0)
                 return "error"
