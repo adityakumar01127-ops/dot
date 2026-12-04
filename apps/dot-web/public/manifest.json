@@ -1,0 +1,9 @@
+{
+  "name": "Dot — Autonomous OS Agent",
+  "short_name": "Dot",
+  "description": "Download & activate Dot across macOS, Windows, Linux, Android, and iOS Shortcuts.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0d0f",
+  "theme_color": "#111315"
+}

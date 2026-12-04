@@ -67,6 +67,7 @@ jobs:
             - **macOS (Intel):** `.dmg` (`x86_64`)
             - **Windows 10/11 (x64):** `.exe` (NSIS) or `.msi`
             - **Linux (x64):** `.AppImage` or `.deb`
+            - **Android 8.0+ Phones & Tablets:** `Dot-Android.apk`
 
             ### Quick Activation
             After installing the HUD, run the device-aware daemon installer:
@@ -77,3 +78,31 @@ jobs:
           releaseDraft: true
           prerelease: true
           args: ${{ matrix.args }}
+
+  build-dot-android:
+    name: Build Dot Android APK (Android 8.0+)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Build Android APK
+        working-directory: apps/dot-android
+        run: |
+          gradle assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../../Dot-Android.apk
+      - name: Upload Dot-Android.apk to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" Dot-Android.apk --clobber || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dot-Android-APK
+          path: Dot-Android.apk

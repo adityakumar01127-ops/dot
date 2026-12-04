@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dot</string>
+    <string name="accessibility_description">Lets Dot read your on-screen UI tree and execute approved voice or text actions with Tier 0/1/2 safety guardrails.</string>
+</resources>
