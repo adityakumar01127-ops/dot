@@ -11,6 +11,8 @@ ActionKind = Literal[
     "url.open",
     "web.search",
     "media.play",
+    "content.research_draft",
+    "social.compose",
     "browser.play_first",
     "photos.select_first",
     "photos.share",
@@ -45,6 +47,10 @@ class PlannedAction(BaseModel):
     sort_recent: Optional[bool] = Field(
         default=False,
         description="For media.play: set true when the Admin asks for the recent/latest/new/newest video or upload.",
+    )
+    target_platform: Optional[str] = Field(
+        default=None,
+        description="For content.research_draft or social.compose: 'linkedin', 'x', 'twitter', or 'email'.",
     )
     share_method: Optional[str] = Field(default=None, description="Share destination for photos.share (e.g. 'airdrop', 'messages').")
     settings_pane: Optional[str] = Field(default=None, description="For system.open_settings: 'screen_recording', 'accessibility', or 'microphone'.")

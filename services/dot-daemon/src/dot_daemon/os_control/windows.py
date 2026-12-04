@@ -68,6 +68,21 @@ class WindowsAdapter:  # pragma: no cover - exercised only on Windows
             watch_url, title = resolve_youtube_watch_url(query, sort_recent=bool(a.get("sort_recent", False)))
             os.startfile(watch_url)  # type: ignore[attr-defined]
             return f"playing {title!r} ({watch_url})" if title else f"opened {watch_url}"
+        if k == "content.research_draft":
+            from .research import fetch_recent_topic_snippets, synthesize_platform_draft
+
+            topic = str(a.get("query", "")).strip()
+            if not topic:
+                raise ValueError("content.research_draft requires query/topic")
+            platform = str(a.get("platform", "linkedin")).strip().lower()
+            draft = synthesize_platform_draft(topic, platform=platform, snippets=fetch_recent_topic_snippets(topic))
+            subprocess.run(["clip"], input=draft, text=True, timeout=3, check=False)
+            return f"drafted {len(draft)} chars for {platform} & copied to clipboard"
+        if k == "social.compose":
+            platform = str(a.get("platform", "linkedin")).strip().lower()
+            url = "https://x.com/compose/post" if platform in {"x", "twitter"} else "https://www.linkedin.com/feed/?shareActive=true"
+            os.startfile(url)  # type: ignore[attr-defined]
+            return f"opened {platform} composer (paste with Ctrl+V and review before posting)"
         if k == "app.open":
             app = str(a.get("app", "")).strip()
             if not app:

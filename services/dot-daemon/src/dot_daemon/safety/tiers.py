@@ -20,9 +20,11 @@ class Tier(IntEnum):
 TIER0_KINDS = frozenset({
     "tree.inspect", "screen.observe", "scroll", "window.focus", "media.control",
     "window.active", "wait", "file.search", "clipboard.read", "system.status",
+    "content.research_draft",
 })
 TIER1_KINDS = frozenset({
-    "type.text", "app.open", "url.open", "web.search", "media.play", "click", "double_click", "right_click",
+    "type.text", "app.open", "url.open", "web.search", "media.play", "social.compose",
+    "click", "double_click", "right_click",
     "key.press", "file.open", "file.reveal", "clipboard.write", "system.control",
     "system.open_settings", "browser.play_first", "photos.select_first", "photos.share",
 })

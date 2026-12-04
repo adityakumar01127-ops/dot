@@ -20,14 +20,15 @@ _SCHEMA_GUIDE = (
     '{"thought": str, "status": "continue"|"done"|"ask_admin"|"cannot_complete", '
     '"hud_verb": str (2-5 words), "spoken_summary": str|null, "detail_message": str|null, '
     '"choices": [str]|null, "needs_attention": bool, "learned_preference": str|null, '
-    '"action": {"kind": "app.open"|"url.open"|"web.search"|"media.play"|"browser.play_first"|'
+    '"action": {"kind": "app.open"|"url.open"|"web.search"|"media.play"|"content.research_draft"|"social.compose"|"browser.play_first"|'
     '"photos.select_first"|"photos.share"|"click"|"double_click"|"right_click"|'
     '"type.text"|"key.press"|"scroll"|"wait"|"file.search"|"file.open"|"file.reveal"|'
     '"clipboard.read"|"clipboard.write"|"system.status"|"system.control"|'
     '"system.open_settings"|"shell.exec", '
     '"app": str (for app.open, e.g. "Safari"), "url": str (for url.open), '
-    '"search_site": "youtube"|"google", "search_query": str (for web.search or media.play), '
+    '"search_site": "youtube"|"google", "search_query": str (for web.search, media.play, or content.research_draft), '
     '"sort_recent": bool (for media.play: true for recent/latest/new video), '
+    '"target_platform": "linkedin"|"x"|"email" (for content.research_draft or social.compose), '
     '"element_id": int, "x_norm": int (0..1000), "y_norm": int (0..1000), '
     '"text": str, "clear_before_typing": bool, "submit_after_typing": bool, '
     '"key": str, "modifiers": [str], "scroll_dy": int, "wait_seconds": float, '
@@ -196,14 +197,16 @@ def _normalize_step_plan_dict(data: Any) -> Any:
                 if action.get(alias):
                     action["app"] = action[alias]
                     break
-        elif kind in {"web.search", "media.play"}:
+        elif kind in {"web.search", "media.play", "content.research_draft", "social.compose"}:
             if not action.get("search_query"):
-                for alias in ("query", "q", "term", "title", "video", "song"):
+                for alias in ("query", "q", "term", "title", "video", "song", "topic"):
                     if action.get(alias):
                         action["search_query"] = action[alias]
                         break
             if not action.get("search_site") and action.get("site"):
                 action["search_site"] = action["site"]
+            if not action.get("target_platform") and action.get("platform"):
+                action["target_platform"] = action["platform"]
             if kind == "media.play" and action.get("sort_recent") is None:
                 for alias in ("recent", "latest", "newest"):
                     if action.get(alias) is not None:

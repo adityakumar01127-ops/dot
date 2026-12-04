@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import re
 from typing import Optional
 
 from ..modality import choose_modality
@@ -19,6 +20,33 @@ from .schema import PlannedAction, StepPlan
 log = logging.getLogger(__name__)
 
 MAX_STEPS = 8
+MAX_COMPOUND_STEPS = 18
+
+_COMPOUND_CUE_RE = re.compile(
+    r"\b(and\s+then|after\s+that|copy\s*(?:and\s*)?paste|research.*(?:post|linkedin|email|x\b)|"
+    r"chatgpt.*linkedin|linkedin.*post)\b",
+    re.IGNORECASE,
+)
+_KNOWN_APPS_RE = re.compile(
+    r"\b(chatgpt|claude|gemini|linkedin|youtube|safari|chrome|slack|whatsapp|gmail|mail|notes|notion|figma|vscode|terminal)\b",
+    re.IGNORECASE,
+)
+
+
+def estimate_step_budget(goal: str, base_max: int = MAX_STEPS) -> int:
+    """Expand step budget to 18 for compound/multi-app workflows while keeping simple goals tight.
+
+    Respects explicit small test budgets (base_max < MAX_STEPS).
+    """
+    if base_max < MAX_STEPS:
+        return base_max
+    g = goal.strip()
+    if _COMPOUND_CUE_RE.search(g):
+        return max(base_max, MAX_COMPOUND_STEPS)
+    mentioned_apps = {m.group(1).lower() for m in _KNOWN_APPS_RE.finditer(g)}
+    if len(mentioned_apps) >= 2:
+        return max(base_max, MAX_COMPOUND_STEPS)
+    return base_max
 
 
 def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb: str) -> ActionSpec:
@@ -66,6 +94,13 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
         args["site"] = (planned.search_site or "youtube").strip()
         args["query"] = (planned.search_query or planned.text or "").strip()
         args["sort_recent"] = bool(planned.sort_recent)
+    elif k == "content.research_draft":
+        args["query"] = (planned.search_query or planned.text or "").strip()
+        args["platform"] = (planned.target_platform or planned.search_site or "linkedin").strip().lower()
+    elif k == "social.compose":
+        args["platform"] = (planned.target_platform or planned.search_site or "linkedin").strip().lower()
+        if planned.text:
+            args["text"] = planned.text
     elif k == "photos.share":
         args["method"] = (planned.share_method or "airdrop").strip()
     elif k == "system.open_settings":
@@ -184,9 +219,10 @@ class AgentLoop:
         last_action_sig: Optional[tuple[str, str, str]] = None
         repeat_count = 0
         profile_txt = self.memory.prompt_profile_summary() if self.memory else ""
+        step_budget = estimate_step_budget(goal, self.max_steps)
         await self.rt.set_state("ACTING", label="Watching screen…")
 
-        for step_idx in range(1, self.max_steps + 1):
+        for step_idx in range(1, step_budget + 1):
             screen = await asyncio.to_thread(self.rt.router.adapter.observe_screen, True)
             try:
                 plan: StepPlan = await _call_planner(
@@ -229,7 +265,7 @@ class AgentLoop:
 
             log.info(
                 "step %d/%d status=%s verb=%r thought=%r action=%s",
-                step_idx, self.max_steps, plan.status, plan.hud_verb, plan.thought, plan.action,
+                step_idx, step_budget, plan.status, plan.hud_verb, plan.thought, plan.action,
             )
             log_trace(
                 "agent_step",
@@ -326,5 +362,5 @@ class AgentLoop:
             if self.step_settle_s > 0:
                 await asyncio.sleep(self.step_settle_s)
 
-        self.conversation_context.append(f"Admin: {goal} -> Reached max steps ({self.max_steps})")
+        self.conversation_context.append(f"Admin: {goal} -> Reached max steps ({step_budget})")
         return "max_steps"

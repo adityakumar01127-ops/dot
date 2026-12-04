@@ -516,6 +516,31 @@ class MacOSAdapter:
             watch_url, title = resolve_youtube_watch_url(query, sort_recent=sort_recent)
             subprocess.run(["open", watch_url], check=True, timeout=10)
             return f"playing {title!r} ({watch_url})" if title else f"opened {watch_url}"
+        if k == "content.research_draft":
+            from .research import fetch_recent_topic_snippets, synthesize_platform_draft
+
+            topic = str(a.get("query", "")).strip()
+            if not topic:
+                raise ValueError("content.research_draft requires query/topic")
+            platform = str(a.get("platform", "linkedin")).strip().lower()
+            snippets = fetch_recent_topic_snippets(topic, max_items=5)
+            draft = synthesize_platform_draft(topic, platform=platform, snippets=snippets)
+            subprocess.run(["pbcopy"], input=draft, text=True, timeout=3, check=True)
+            preview = draft.replace("\n", " ")[:160]
+            return f"drafted {len(draft)} chars for {platform} & copied to clipboard: {preview}"
+        if k == "social.compose":
+            platform = str(a.get("platform", "linkedin")).strip().lower()
+            txt = action.text if action.text is not None else str(a.get("text", "")).strip()
+            if txt:
+                subprocess.run(["pbcopy"], input=txt, text=True, timeout=3, check=True)
+            if platform in {"x", "twitter"}:
+                url = "https://x.com/compose/post"
+            else:
+                url = "https://www.linkedin.com/feed/?shareActive=true"
+            subprocess.run(["open", url], check=True, timeout=10)
+            time.sleep(2.4)
+            self._key_press("v", ["cmd"])
+            return f"opened {platform} composer and pasted draft (awaiting Tier 2 approval before posting)"
         if k == "browser.play_first":
             return self._browser_play_first()
         if k == "photos.select_first":
@@ -562,7 +587,7 @@ class MacOSAdapter:
             self._scroll(int(a.get("dx", 0)), int(a.get("dy", -5)), a.get("x"), a.get("y"))
             return f"scrolled dy={a.get('dy', -5)}"
         if k == "wait":
-            secs = max(0.1, min(float(a.get("seconds", 1.0)), 5.0))
+            secs = max(0.1, min(float(a.get("seconds", 1.0)), 8.0))
             time.sleep(secs)
             return f"waited {secs:.1f}s"
         if k == "file.search":
