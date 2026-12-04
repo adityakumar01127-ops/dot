@@ -56,8 +56,8 @@ def test_configured_free_cloud_providers_discovery(monkeypatch):
     pids = [e.provider_id for e in eps]
     assert "groq" in pids
     assert "openrouter" in pids
-    assert any(e.provider_id == "groq" and e.supports_vision for e in eps)
-    assert any(e.provider_id == "openrouter" and ":free" in e.model for e in eps)
+    assert any(e.provider_id == "groq" and "qwen3.8" in e.model for e in eps)
+    assert any(e.provider_id == "openrouter" and (":free" in e.model or e.model == "openrouter/free") and e.supports_vision for e in eps)
 
 
 async def test_local_server_auto_discovery_ranks_vision_models(monkeypatch):
@@ -205,7 +205,7 @@ async def test_voice_stop_listening_bye_and_nav_shortcuts_use_zero_api_calls():
 
 
 def test_parse_step_plan_payload_handles_fences_and_providers_endpoint(monkeypatch):
-    raw = 'Here is the plan:\n```json\n{"thought":"ok","status":"done","hud_verb":"Done"}\n```'
+    raw = '<think>planning step</think>\nHere is the plan:\n```json\n{"thought":"ok","status":"done","hud_verb":"Done"}\n```'
     parsed = parse_step_plan_payload(raw)
     assert parsed.status == "done"
 

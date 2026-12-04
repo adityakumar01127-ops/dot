@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import json
 import logging
 import os
+import re
 import time
 from typing import Any, Optional
 
@@ -53,22 +54,11 @@ FREE_CLOUD_CATALOG: tuple[CloudProviderSpec, ...] = (
         base_url="https://api.groq.com/openai/v1",
         env_vars=("GROQ_API_KEY",),
         models=(
-            ("meta-llama/llama-4-scout-17b-16e-instruct", True),
-            ("llama-3.3-70b-versatile", False),
-            ("qwen/qwen3-32b", False),
+            ("qwen/qwen3.8-27b", False),
+            ("openai/gpt-oss-120b", False),
+            ("openai/gpt-oss-20b", False),
         ),
-        free_tier_note="1,000-14,400 RPD free, ~200ms",
-    ),
-    CloudProviderSpec(
-        provider_id="cerebras",
-        label="Cerebras Free",
-        base_url="https://api.cerebras.ai/v1",
-        env_vars=("CEREBRAS_API_KEY",),
-        models=(
-            ("llama-3.3-70b", False),
-            ("qwen-3-32b", False),
-        ),
-        free_tier_note="1M tokens/day free, ~150ms",
+        free_tier_note="Free tier (no card required), ~200ms",
     ),
     CloudProviderSpec(
         provider_id="openrouter",
@@ -76,13 +66,25 @@ FREE_CLOUD_CATALOG: tuple[CloudProviderSpec, ...] = (
         base_url="https://openrouter.ai/api/v1",
         env_vars=("OPENROUTER_API_KEY",),
         models=(
-            ("qwen/qwen2.5-vl-32b-instruct:free", True),
-            ("meta-llama/llama-4-maverick:free", True),
-            ("google/gemma-3-27b-it:free", True),
-            ("deepseek/deepseek-chat-v3-0324:free", False),
+            ("nvidia/nemotron-3.5-super-vl:free", True),
+            ("google/gemma-4-26b-a4b-it:free", True),
+            ("google/gemma-4-31b-it:free", True),
+            ("openrouter/free", True),
+            ("nvidia/nemotron-3.5-lightning:free", False),
         ),
-        free_tier_note="$0 :free router models",
+        free_tier_note="$0 :free router models (no card required)",
         extra_headers=(("HTTP-Referer", "https://dot-agent.local"), ("X-Title", "Dot OS Agent")),
+    ),
+    CloudProviderSpec(
+        provider_id="cerebras",
+        label="Cerebras",
+        base_url="https://api.cerebras.ai/v1",
+        env_vars=("CEREBRAS_API_KEY",),
+        models=(
+            ("llama-3.3-70b", False),
+            ("qwen-3-32b", False),
+        ),
+        free_tier_note="Free credits (requires payment method)",
     ),
     CloudProviderSpec(
         provider_id="mistral",
@@ -168,8 +170,8 @@ def supports_vision_name(model_name: str) -> bool:
 
 
 def parse_step_plan_payload(raw: str) -> StepPlan:
-    """Extract and validate a StepPlan JSON object even when wrapped in fences or prose."""
-    cleaned = raw.strip()
+    """Extract and validate a StepPlan JSON object even when wrapped in fences or <think> tags."""
+    cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL | re.IGNORECASE).strip()
     if cleaned.startswith("```"):
         cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
     try:
@@ -319,9 +321,9 @@ def free_setup_instructions() -> str:
     """Short user-facing instructions for enabling unlimited free AI fallback."""
     return (
         "All configured cloud AI models are temporarily busy or out of free quota.\n"
-        "Add any free option in `.env` (zero cost):\n"
-        "• GROQ_API_KEY=... (1,000–14,400 req/day free)\n"
+        "Add any free option in `.env` (no credit card):\n"
+        "• GROQ_API_KEY=... (~200ms free tier)\n"
         "• OPENROUTER_API_KEY=... ($0 `:free` vision models)\n"
-        "• CEREBRAS_API_KEY=... (1M tokens/day free)\n"
+        "• GITHUB_TOKEN=... (free GitHub Models PAT)\n"
         "• Or run Ollama / LM Studio locally (auto-detected, unlimited)."
     )
