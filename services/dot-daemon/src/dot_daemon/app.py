@@ -54,7 +54,7 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
         @app.post("/debug/tier2-demo")
         async def tier2_demo() -> dict:
             """Runs a fake Tier 2 action through the real gate (adapter never deletes anything in Phase 1)."""
-            action = ActionSpec(kind="file.delete", args={"path": "~/Desktop/puni-demo.txt"})
+            action = ActionSpec(kind="file.delete", args={"path": "~/Desktop/dot-demo.txt"})
             result = await rt.router.execute(action)
             return result.model_dump(mode="json")
 

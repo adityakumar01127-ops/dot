@@ -174,7 +174,7 @@ async def test_smart_modality_typed_stays_silent_and_ask_admin_uses_both():
         status="done",
         hud_verb="Found file",
         spoken_summary="Here is the file.",
-        detail_message="/Users/adityakumar/Downloads/puni_antigravity_starter_kit.md",
+        detail_message="/Users/demo/Downloads/dot_starter_kit.md",
     )
     vr = VoiceIntentRouter(rt, planner=CustomStepPlanner(plan), followup_window_s=0.2)
     await rt.handle_frame('{"jsonrpc":"2.0","method":"agent.user_input","params":{"text":"starter kit file kahan hai","source":"typed"}}')
