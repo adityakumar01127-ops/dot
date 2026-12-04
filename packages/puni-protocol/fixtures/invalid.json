@@ -1,0 +1,16 @@
+[
+  { "name": "unknown_state", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "SLEEPING" } } },
+  { "name": "confirm_without_summary", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "CONFIRM", "request_id": "3f0e9a52-7c1b-4f7e-9d6a-2b8f1c4e5a10" } } },
+  { "name": "confirm_without_request_id", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "CONFIRM", "tier2_action_summary": "Delete file" } } },
+  { "name": "label_too_long", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "ACTING", "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" } } },
+  { "name": "extra_param", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "DORMANT", "color": "red" } } },
+  { "name": "wrong_jsonrpc_version", "message": { "jsonrpc": "1.0", "method": "hud.set_state", "params": { "state": "DORMANT" } } },
+  { "name": "unknown_method", "message": { "jsonrpc": "2.0", "method": "os.rm_rf", "params": {} } },
+  { "name": "approved_not_boolean", "message": { "jsonrpc": "2.0", "method": "agent.confirm_response", "params": { "request_id": "3f0e9a52-7c1b-4f7e-9d6a-2b8f1c4e5a10", "approved": "yes" } } },
+  { "name": "approved_as_int", "message": { "jsonrpc": "2.0", "method": "agent.confirm_response", "params": { "request_id": "3f0e9a52-7c1b-4f7e-9d6a-2b8f1c4e5a10", "approved": 1 } } },
+  { "name": "request_id_not_uuid", "message": { "jsonrpc": "2.0", "method": "agent.confirm_response", "params": { "request_id": "abc", "approved": true } } },
+  { "name": "interrupt_bad_reason", "message": { "jsonrpc": "2.0", "method": "agent.interrupt", "params": { "reason": "because" } } },
+  { "name": "confidence_out_of_range", "message": { "jsonrpc": "2.0", "method": "voice.transcript", "params": { "text": "hi", "is_final": true, "confidence": 1.5 } } },
+  { "name": "tier_out_of_range", "message": { "jsonrpc": "2.0", "method": "os.action_result", "params": { "action_id": "a", "status": "ok", "tier": 3 } } },
+  { "name": "missing_params", "message": { "jsonrpc": "2.0", "method": "agent.interrupt" } }
+]

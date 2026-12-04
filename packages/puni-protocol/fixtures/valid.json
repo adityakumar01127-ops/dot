@@ -1,0 +1,14 @@
+[
+  { "name": "dormant", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "DORMANT" } } },
+  { "name": "listening_with_label", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "LISTENING", "label": "Listening" } } },
+  { "name": "acting", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "ACTING", "label": "Opening Safari" } } },
+  { "name": "confirm", "message": { "jsonrpc": "2.0", "method": "hud.set_state", "params": { "state": "CONFIRM", "tier2_action_summary": "Delete ~/Desktop/report.pdf", "request_id": "3f0e9a52-7c1b-4f7e-9d6a-2b8f1c4e5a10" } } },
+  { "name": "interrupt_hotkey", "message": { "jsonrpc": "2.0", "method": "agent.interrupt", "params": { "reason": "hotkey" } } },
+  { "name": "interrupt_with_id", "message": { "jsonrpc": "2.0", "method": "agent.interrupt", "params": { "reason": "click" }, "id": 7 } },
+  { "name": "confirm_approved", "message": { "jsonrpc": "2.0", "method": "agent.confirm_response", "params": { "request_id": "3f0e9a52-7c1b-4f7e-9d6a-2b8f1c4e5a10", "approved": true } } },
+  { "name": "confirm_denied", "message": { "jsonrpc": "2.0", "method": "agent.confirm_response", "params": { "request_id": "3f0e9a52-7c1b-4f7e-9d6a-2b8f1c4e5a10", "approved": false }, "id": "c1" } },
+  { "name": "transcript_partial", "message": { "jsonrpc": "2.0", "method": "voice.transcript", "params": { "text": "open saf", "is_final": false } } },
+  { "name": "transcript_final", "message": { "jsonrpc": "2.0", "method": "voice.transcript", "params": { "text": "open safari", "is_final": true, "confidence": 0.93 } } },
+  { "name": "action_ok", "message": { "jsonrpc": "2.0", "method": "os.action_result", "params": { "action_id": "a-1", "status": "ok", "tier": 1 } } },
+  { "name": "action_denied", "message": { "jsonrpc": "2.0", "method": "os.action_result", "params": { "action_id": "a-2", "status": "denied", "tier": 2, "detail": "timeout" } } }
+]
