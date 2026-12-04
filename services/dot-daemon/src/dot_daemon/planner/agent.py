@@ -12,7 +12,8 @@ from ..runtime import DotRuntime
 from ..safety.tiers import ActionSpec
 from ..security.memory import AdminBehaviorStore
 from ..trace import log_trace
-from .providers import PlannerConfigError, PlannerProvider
+from .free_providers import free_setup_instructions
+from .providers import AllProvidersExhaustedError, PlannerConfigError, PlannerProvider
 from .schema import PlannedAction, StepPlan
 
 log = logging.getLogger(__name__)
@@ -196,14 +197,23 @@ class AgentLoop:
                 return "interact_open"
             except asyncio.CancelledError:
                 raise
+            except AllProvidersExhaustedError:
+                log.warning("all cloud and local AI backends exhausted at step %d", step_idx)
+                await self.rt.set_state(
+                    "INTERACT",
+                    label="Free AI Limit",
+                    message=free_setup_instructions(),
+                    attention=True,
+                )
+                return "interact_open"
             except Exception as e:
                 log.exception("planner step %d failed", step_idx)
                 msg = str(e).lower()
-                if "429" in msg or "503" in msg or "timeout" in msg or "disconnected" in msg:
+                if any(k in msg for k in ("429", "503", "504", "timeout", "disconnected", "quota")):
                     await self.rt.set_state(
                         "INTERACT",
-                        label="Cloud Busy",
-                        message="Gemini is temporarily overloaded (429/503). Retry in a moment or enable local Ollama fallback in .env.",
+                        label="Free AI Limit",
+                        message=free_setup_instructions(),
                         attention=True,
                     )
                     return "interact_open"

@@ -56,10 +56,11 @@ _DENY_WORDS = frozenset({
 _DENY_PHRASES = ("mat karo", "mat bhejo", "मत करो", "मत भेजो")
 
 _STOP_WORDS = frozenset({
-    "stop", "abort", "halt", "sleep", "ruko", "बस", "रुको",
+    "stop", "abort", "halt", "sleep", "bye", "goodbye", "ruko", "बस", "रुको",
 })
 _STOP_PHRASES = (
-    "go to sleep", "nevermind", "never mind",
+    "go to sleep", "nevermind", "never mind", "stop listening",
+    "standby", "stand by", "chup raho", "so jao",
     "ruk jao", "band karo", "रुक जाओ", "बंद करो",
 )
 
@@ -68,12 +69,22 @@ _ENROLL_RE = re.compile(r"\b(?:enroll|register|save)\s+(?:my\s+)?(?:admin\s+)?vo
 _GUEST_ON_RE = re.compile(r"\b(?:allow|enable|start)\s+guest(?:\s+mode|\s+access)?\b", re.IGNORECASE)
 _LOCK_RE = re.compile(r"\block\s+dot\b", re.IGNORECASE)
 
-# Zero-latency deterministic shortcuts (execute cleanly without burning cloud VLM quota)
+# Zero-latency deterministic shortcuts (execute cleanly without burning cloud AI quota)
 _CLOSE_TAB_RE = re.compile(r"^(?:please\s+)?close\s+(?:the\s+|this\s+)?(?:current\s+)?(?:opened\s+|open\s+)?(?:tab|window)\b", re.IGNORECASE)
+_NEW_TAB_RE = re.compile(r"^(?:please\s+)?(?:open\s+(?:a\s+)?)?new\s+tab\b", re.IGNORECASE)
+_RELOAD_RE = re.compile(r"^(?:please\s+)?(?:reload|refresh)(?:\s+(?:this\s+|the\s+)?page|\s+tab)?$", re.IGNORECASE)
+_BACK_RE = re.compile(r"^(?:please\s+)?go\s+back\b", re.IGNORECASE)
+_SCROLL_DOWN_RE = re.compile(r"^(?:please\s+)?(?:scroll\s+down|neeche\s+scroll\s+karo|niche\s+scroll\s+karo)$", re.IGNORECASE)
+_SCROLL_UP_RE = re.compile(r"^(?:please\s+)?(?:scroll\s+up|upar\s+scroll\s+karo|uppar\s+scroll\s+karo)$", re.IGNORECASE)
 _VOL_PCT_RE = re.compile(r"\b(?:set\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*%?", re.IGNORECASE)
+_VOL_UP_RE = re.compile(r"^(?:volume\s+up|turn\s+up\s+(?:the\s+)?volume|louder|aawaz\s+badhao)$", re.IGNORECASE)
+_VOL_DOWN_RE = re.compile(r"^(?:volume\s+down|turn\s+down\s+(?:the\s+)?volume|quieter|aawaz\s+kam\s+karo)$", re.IGNORECASE)
 _MUTE_RE = re.compile(r"^(?:mute|chup|silent)(?:\s+(?:volume|audio|sound))?$", re.IGNORECASE)
 _UNMUTE_RE = re.compile(r"^(?:unmute)(?:\s+(?:volume|audio|sound))?$", re.IGNORECASE)
 _MEDIA_PAUSE_RE = re.compile(r"^(?:pause|play|resume)(?:\s+(?:video|music|song|media|playback))?$", re.IGNORECASE)
+_NEXT_TRACK_RE = re.compile(r"^(?:next\s+(?:track|song|video)|agla\s+(?:gaana|video))$", re.IGNORECASE)
+_PREV_TRACK_RE = re.compile(r"^(?:prev(?:ious)?\s+(?:track|song)|pichla\s+gaana)$", re.IGNORECASE)
+_DARK_MODE_RE = re.compile(r"^(?:toggle\s+|switch\s+)?(?:dark|light)\s+mode$", re.IGNORECASE)
 
 _ENROLL_PROMPTS = [
     "Phrase 1/3 (English): Speak naturally — “Hey Dot, open my workspace and check updates.”",
@@ -327,8 +338,8 @@ class VoiceIntentRouter:
             await self._handle_enrollment_step()
             return
 
-        # 1. Stop / Ruko / Band karo
-        if lower in _STOP_WORDS or any(lower == p for p in _STOP_PHRASES):
+        # 1. Stop / Ruko / Band karo / Stop listening / Bye
+        if lower in _STOP_WORDS or any(p in lower for p in _STOP_PHRASES if len(lower.split()) <= 12 or lower.startswith(p)):
             chk = await self._check_speaker()
             if chk.band == "stranger":
                 if self.vault:
@@ -455,16 +466,36 @@ class VoiceIntentRouter:
     def _try_local_fast_action(self, goal: str) -> Optional[ActionSpec]:
         if _CLOSE_TAB_RE.match(goal):
             return ActionSpec(kind="key.press", target_label="Closing tab", args={"key": "w", "modifiers": ["cmd"]})
+        if _NEW_TAB_RE.match(goal):
+            return ActionSpec(kind="key.press", target_label="New tab", args={"key": "t", "modifiers": ["cmd"]})
+        if _RELOAD_RE.match(goal):
+            return ActionSpec(kind="key.press", target_label="Reloading page", args={"key": "r", "modifiers": ["cmd"]})
+        if _BACK_RE.match(goal):
+            return ActionSpec(kind="key.press", target_label="Going back", args={"key": "[", "modifiers": ["cmd"]})
+        if _SCROLL_DOWN_RE.match(goal):
+            return ActionSpec(kind="scroll", target_label="Scrolling down", args={"dy": -6})
+        if _SCROLL_UP_RE.match(goal):
+            return ActionSpec(kind="scroll", target_label="Scrolling up", args={"dy": 6})
         m_vol = _VOL_PCT_RE.search(goal)
         if m_vol:
             v = max(0, min(int(m_vol.group(1)), 100))
             return ActionSpec(kind="system.control", target_label=f"Volume {v}%", args={"command": "volume_set", "value": v})
+        if _VOL_UP_RE.match(goal):
+            return ActionSpec(kind="system.control", target_label="Volume up", args={"command": "volume_up"})
+        if _VOL_DOWN_RE.match(goal):
+            return ActionSpec(kind="system.control", target_label="Volume down", args={"command": "volume_down"})
         if _MUTE_RE.match(goal):
             return ActionSpec(kind="system.control", target_label="Muting audio", args={"command": "mute"})
         if _UNMUTE_RE.match(goal):
             return ActionSpec(kind="system.control", target_label="Unmuting audio", args={"command": "unmute"})
         if _MEDIA_PAUSE_RE.match(goal):
             return ActionSpec(kind="system.control", target_label="Play / Pause", args={"command": "play_pause"})
+        if _NEXT_TRACK_RE.match(goal):
+            return ActionSpec(kind="system.control", target_label="Next track", args={"command": "next_track"})
+        if _PREV_TRACK_RE.match(goal):
+            return ActionSpec(kind="system.control", target_label="Previous track", args={"command": "prev_track"})
+        if _DARK_MODE_RE.match(goal):
+            return ActionSpec(kind="system.control", target_label="Dark mode", args={"command": "dark_mode_toggle"})
         return None
 
     def _start_goal(self, goal: str, *, input_source: str) -> None:

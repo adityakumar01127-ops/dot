@@ -1,17 +1,34 @@
-"""Pluggable Multimodal Planner providers:
-1. GeminiPlanner (`gemini-3.5-flash-lite` -> `3.6-flash` -> `3.5-flash` -> `3.1-flash-lite`)
-2. OpenAICompatiblePlanner (works with local Ollama VLMs like `qwen2.5vl:7b` or OpenAI)
+"""Pluggable Multimodal Planner Cascade with Free AI Tools & Local Auto-Discovery.
+
+Execution Tiers (automatically fails over across all healthy free brains):
+1. Google Gemini + Gemma 4 Free-Tier Pool (`GEMINI_API_KEYS` / `GEMINI_API_KEY`)
+2. Free Cloud OpenAI-Compatible APIs (`GROQ_API_KEY`, `CEREBRAS_API_KEY`,
+   `OPENROUTER_API_KEY`, `MISTRAL_API_KEY`, `GITHUB_TOKEN`, `NVIDIA_API_KEY`, `HF_TOKEN`)
+3. Auto-Discovered Local AI Servers (`Ollama`, `LM Studio`, `Jan`, `llama.cpp`)
+4. Zero-API Deterministic OS & AX-Tree Fallback (`local_brain.plan_locally`)
 """
 from __future__ import annotations
 
-import json
+import asyncio
 import logging
 import os
+import threading
 import time
-from typing import Optional, Protocol
+from typing import Any, Optional, Protocol
 
 from ..os_control.base import ScreenState
 from ..trace import log_trace
+from .free_providers import (
+    DiscoveredEndpoint,
+    build_openai_messages,
+    classify_provider_error,
+    collect_gemini_keys,
+    configured_free_cloud_endpoints,
+    discover_local_endpoints,
+    free_setup_instructions,
+    parse_step_plan_payload,
+)
+from .local_brain import plan_locally
 from .schema import StepPlan, inline_json_schema
 
 log = logging.getLogger(__name__)
@@ -44,11 +61,15 @@ CORE BEHAVIOR & PERSONALITY:
 
 
 class PlannerConfigError(RuntimeError):
-    """Raised when API keys or local VLM endpoints are not configured yet."""
+    """Raised when no AI provider or local skill can handle the goal."""
 
-    def __init__(self, message: str, hud_label: str = "Set GEMINI_API_KEY in .env") -> None:
+    def __init__(self, message: str, hud_label: str = "Free AI Setup") -> None:
         super().__init__(message)
         self.hud_label = hud_label[:48]
+
+
+class AllProvidersExhaustedError(RuntimeError):
+    """Raised when every configured cloud/local AI backend is rate-limited or unreachable."""
 
 
 class PlannerProvider(Protocol):
@@ -92,11 +113,20 @@ def build_step_prompt(
     )
 
 
+# Includes 100% Free-Tier-Only Gemma 4 models (`gemma-4-*`) right after Flash-Lite
+# so Dot has an independent, high-RPD pool even when Gemini Flash hits 20/day free limits.
 FALLBACK_GEMINI_MODELS = (
     "gemini-3.5-flash-lite",
+    "gemma-4-26b-a4b-it",
+    "gemma-4-31b-it",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash",
     "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-4-neon",
+    "gemini-4-argon",
     "gemini-4-hydrogen",
 )
 
@@ -119,28 +149,24 @@ class GeminiPlanner:
             or "gemini-3.5-flash-lite"
         ).strip()
 
-    def _get_key(self) -> str:
-        from pathlib import Path
-        from dotenv import load_dotenv
+    def _get_keys(self) -> list[str]:
+        if self._explicit_key:
+            return [self._explicit_key.strip()]
+        keys = collect_gemini_keys()
+        if not keys:
+            from pathlib import Path
+            from dotenv import load_dotenv
 
-        key = (
-            self._explicit_key
-            or os.environ.get("GEMINI_API_KEY")
-            or os.environ.get("GOOGLE_API_KEY")
-            or ""
-        ).strip()
-        if not key:
             repo_env = Path(__file__).resolve().parents[5] / ".env"
             load_dotenv(repo_env, override=True)
             load_dotenv(override=True)
-            key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
-        if not key:
+            keys = collect_gemini_keys()
+        if not keys:
             raise PlannerConfigError(
-                "GEMINI_API_KEY is not set. Add `GEMINI_API_KEY=your_key` to .env "
-                "(or set DOT_BRAIN=openai with Ollama).",
-                hud_label="Add GEMINI_API_KEY in .env",
+                free_setup_instructions(),
+                hud_label="Add Free AI Key",
             )
-        return key
+        return keys
 
     def _candidate_models(self) -> list[str]:
         now = time.monotonic()
@@ -149,55 +175,90 @@ class GeminiPlanner:
         ready = [m for m in dedup if now >= self._cooldown_until.get(m, 0.0)]
         return ready or dedup
 
-    def _call_sync(self, prompt: str, screenshot_b64: Optional[str]) -> StepPlan:
+    def _call_sync(
+        self,
+        prompt: str,
+        screenshot_b64: Optional[str],
+        abort_event: Optional[threading.Event] = None,
+    ) -> StepPlan:
         from google import genai
 
-        client = genai.Client(
-            api_key=self._get_key(),
-            http_options={"timeout": 10000, "retry_options": {"attempts": 1}},
-        )
-        parts: list[dict] = []
-        if screenshot_b64:
-            parts.append({"type": "image", "data": screenshot_b64, "mime_type": "image/jpeg"})
-        parts.append({"type": "text", "text": prompt})
-
+        keys = self._get_keys()
         last_err: Optional[Exception] = None
-        for candidate in self._candidate_models():
-            t0 = time.monotonic()
-            try:
-                interaction = client.interactions.create(
-                    model=candidate,
-                    system_instruction=SYSTEM_INSTRUCTION,
-                    input=parts,
-                    response_format={
-                        "type": "text",
-                        "mime_type": "application/json",
-                        "schema": self._schema,
-                    },
-                    store=False,
-                )
-                dt_ms = int((time.monotonic() - t0) * 1000)
-                raw = (interaction.output_text or "").strip()
-                if not raw:
-                    raise RuntimeError(f"{candidate} returned empty output_text")
-                plan = StepPlan.model_validate_json(raw)
-                log_trace("planner_ok", model=candidate, latency_ms=dt_ms, status=plan.status, verb=plan.hud_verb)
-                return plan
-            except Exception as e:
-                dt_ms = int((time.monotonic() - t0) * 1000)
-                msg = str(e)
-                last_err = e
-                if "429" in msg or "too_many_requests" in msg.lower():
-                    self._cooldown_until[candidate] = time.monotonic() + 600.0
-                    log.warning("model %s hit 429 quota (%d ms); failing over", candidate, dt_ms)
-                elif any(k in msg.lower() for k in ("503", "404", "timeout", "timed out", "disconnected", "connection", "remoteprotocol")):
-                    # Short 15s cooldown on transient spikes so healthy Flash models recover rapidly
-                    self._cooldown_until[candidate] = time.monotonic() + 15.0
-                    log.warning("model %s unavailable (%s); failing over", candidate, msg[:120])
-                else:
-                    log_trace("planner_err", model=candidate, latency_ms=dt_ms, error=msg)
-                    raise
-                log_trace("planner_failover", model=candidate, latency_ms=dt_ms, error=msg[:180])
+
+        for key_idx, key in enumerate(keys):
+            client = genai.Client(
+                api_key=key,
+                http_options={"timeout": 10000, "retry_options": {"attempts": 1}},
+            )
+            for candidate in self._candidate_models():
+                if abort_event is not None and abort_event.is_set():
+                    raise asyncio.CancelledError()
+                ckey = candidate if key_idx == 0 else f"{key_idx}:{candidate}"
+                if time.monotonic() < self._cooldown_until.get(ckey, 0.0):
+                    continue
+
+                parts: list[dict[str, Any]] = []
+                if screenshot_b64:
+                    parts.append({"type": "image", "data": screenshot_b64, "mime_type": "image/jpeg"})
+                parts.append({"type": "text", "text": prompt})
+
+                t0 = time.monotonic()
+                try:
+                    interaction = client.interactions.create(
+                        model=candidate,
+                        system_instruction=SYSTEM_INSTRUCTION,
+                        input=parts,
+                        response_format={
+                            "type": "text",
+                            "mime_type": "application/json",
+                            "schema": self._schema,
+                        },
+                        store=False,
+                    )
+                    dt_ms = int((time.monotonic() - t0) * 1000)
+                    raw = (interaction.output_text or "").strip()
+                    if not raw:
+                        raise RuntimeError(f"{candidate} returned empty output_text")
+                    plan = parse_step_plan_payload(raw)
+                    log_trace("planner_ok", provider="gemini", key_slot=key_idx, model=candidate, latency_ms=dt_ms, status=plan.status, verb=plan.hud_verb)
+                    return plan
+                except Exception as e:
+                    dt_ms = int((time.monotonic() - t0) * 1000)
+                    kind, cd = classify_provider_error(e)
+                    msg = str(e)
+                    last_err = e
+
+                    if kind == "vision_unsupported" and screenshot_b64:
+                        try:
+                            interaction = client.interactions.create(
+                                model=candidate,
+                                system_instruction=SYSTEM_INSTRUCTION,
+                                input=[{"type": "text", "text": prompt}],
+                                response_format={
+                                    "type": "text",
+                                    "mime_type": "application/json",
+                                    "schema": self._schema,
+                                },
+                                store=False,
+                            )
+                            plan = parse_step_plan_payload(interaction.output_text or "")
+                            log_trace("planner_ok", provider="gemini-ax", key_slot=key_idx, model=candidate, status=plan.status, verb=plan.hud_verb)
+                            return plan
+                        except Exception as e2:
+                            last_err = e2
+                            kind, cd = classify_provider_error(e2)
+                            msg = str(e2)
+
+                    if kind == "fatal":
+                        log_trace("planner_err", provider="gemini", model=candidate, latency_ms=dt_ms, error=msg)
+                        raise
+
+                    self._cooldown_until[ckey] = time.monotonic() + cd
+                    if key_idx == 0:
+                        self._cooldown_until[candidate] = time.monotonic() + cd
+                    log.warning("model %s (%s/%d ms); failing over", candidate, kind, dt_ms)
+                    log_trace("planner_failover", provider="gemini", key_slot=key_idx, model=candidate, kind=kind, latency_ms=dt_ms, error=msg[:180])
 
         assert last_err is not None
         raise last_err
@@ -210,22 +271,17 @@ class GeminiPlanner:
         conversation_context: list[str],
         admin_profile: str = "",
     ) -> StepPlan:
-        import asyncio
-
         prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile)
+        abort_event = threading.Event()
         try:
-            return await asyncio.to_thread(self._call_sync, prompt, screen.screenshot_jpeg_b64)
-        except Exception:
-            if (os.environ.get("DOT_LOCAL_FALLBACK") or "").strip() == "1":
-                log.warning("cloud models exhausted; failing over to local Ollama VLM")
-                return await OpenAICompatiblePlanner().plan_step(
-                    goal, screen, history, conversation_context, admin_profile
-                )
+            return await asyncio.to_thread(self._call_sync, prompt, screen.screenshot_jpeg_b64, abort_event)
+        except asyncio.CancelledError:
+            abort_event.set()
             raise
 
 
 class OpenAICompatiblePlanner:
-    """Works with Ollama (`http://127.0.0.1:11434/v1`) or OpenAI (`https://api.openai.com/v1`)."""
+    """Works with Ollama, LM Studio, Groq, Cerebras, OpenRouter, Mistral, GitHub Models, or OpenAI."""
 
     name = "openai-compatible"
 
@@ -234,6 +290,9 @@ class OpenAICompatiblePlanner:
         base_url: Optional[str] = None,
         api_key: Optional[str] = None,
         model: Optional[str] = None,
+        supports_vision: Optional[bool] = None,
+        extra_headers: Optional[dict[str, str]] = None,
+        provider_label: str = "openai-compatible",
     ) -> None:
         self.base_url = (
             base_url or os.environ.get("DOT_OPENAI_BASE_URL") or os.environ.get("PUNI_OPENAI_BASE_URL") or "http://127.0.0.1:11434/v1"
@@ -242,6 +301,9 @@ class OpenAICompatiblePlanner:
             api_key or os.environ.get("DOT_OPENAI_API_KEY") or os.environ.get("PUNI_OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY") or "ollama"
         )
         self.model = model or os.environ.get("DOT_MODEL") or os.environ.get("PUNI_MODEL") or "qwen2.5vl:7b"
+        self.supports_vision = True if supports_vision is None else supports_vision
+        self.extra_headers = dict(extra_headers or {})
+        self.provider_label = provider_label
 
     async def plan_step(
         self,
@@ -254,38 +316,180 @@ class OpenAICompatiblePlanner:
         import httpx
 
         prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile)
-        content: list[dict] = [{"type": "text", "text": prompt}]
-        if screen.screenshot_jpeg_b64:
-            content.append({
-                "type": "image_url",
-                "image_url": {"url": f"data:image/jpeg;base64,{screen.screenshot_jpeg_b64}"},
-            })
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": SYSTEM_INSTRUCTION},
-                {"role": "user", "content": content},
-            ],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.1,
-        }
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(
-                f"{self.base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json=payload,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        raw = data["choices"][0]["message"]["content"]
-        cleaned = raw.strip()
-        if cleaned.startswith("```"):
-            cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-        return StepPlan.model_validate(json.loads(cleaned))
+        headers = {"Authorization": f"Bearer {self.api_key}", **self.extra_headers}
+        attach_image = bool(self.supports_vision and screen.screenshot_jpeg_b64)
+        use_json_format = True
+
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for _attempt in range(2):
+                messages = build_openai_messages(SYSTEM_INSTRUCTION, prompt, screen, attach_image)
+                payload: dict[str, Any] = {
+                    "model": self.model,
+                    "messages": messages,
+                    "temperature": 0.1,
+                }
+                if use_json_format:
+                    payload["response_format"] = {"type": "json_object"}
+                t0 = time.monotonic()
+                resp = await client.post(
+                    f"{self.base_url}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                )
+                if resp.status_code == 400 and (use_json_format or attach_image):
+                    body = resp.text.lower()
+                    if "response_format" in body or "json" in body:
+                        use_json_format = False
+                        continue
+                    if attach_image and any(k in body for k in ("image", "vision", "multimodal")):
+                        attach_image = False
+                        continue
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:220]}")
+                data = resp.json()
+                dt_ms = int((time.monotonic() - t0) * 1000)
+                raw = data["choices"][0]["message"]["content"]
+                plan = parse_step_plan_payload(raw)
+                log_trace(
+                    "planner_ok",
+                    provider=self.provider_label,
+                    model=self.model,
+                    latency_ms=dt_ms,
+                    status=plan.status,
+                    verb=plan.hud_verb,
+                )
+                return plan
+        raise RuntimeError(f"{self.provider_label} ({self.model}) failed after retry")
+
+
+class FreeCascadePlanner:
+    """Unified zero-limit failover planner: Gemini/Gemma4 -> Free Clouds -> Local AI -> Deterministic Skills."""
+
+    name = "free-cascade"
+
+    def __init__(self, gemini: Optional[GeminiPlanner] = None) -> None:
+        self.gemini = gemini or GeminiPlanner()
+        self._cooldowns: dict[str, float] = {}
+        self.last_provider_used: str = ""
+
+    def _is_cool(self, key: str) -> bool:
+        return time.monotonic() < self._cooldowns.get(key, 0.0)
+
+    def _mark_cool(self, key: str, seconds: float) -> None:
+        if seconds > 0:
+            self._cooldowns[key] = time.monotonic() + seconds
+
+    async def _run_endpoint(
+        self,
+        ep: DiscoveredEndpoint,
+        goal: str,
+        screen: ScreenState,
+        history: list[str],
+        conversation_context: list[str],
+        admin_profile: str,
+    ) -> Optional[StepPlan]:
+        ckey = f"{ep.provider_id}:{ep.model}"
+        if self._is_cool(ckey):
+            return None
+        planner = OpenAICompatiblePlanner(
+            base_url=ep.base_url,
+            api_key=ep.api_key,
+            model=ep.model,
+            supports_vision=ep.supports_vision,
+            extra_headers=ep.extra_headers,
+            provider_label=ep.provider_id,
+        )
+        try:
+            plan = await planner.plan_step(goal, screen, history, conversation_context, admin_profile)
+            self.last_provider_used = ckey
+            return plan
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            kind, cd = classify_provider_error(e)
+            self._mark_cool(ckey, max(cd, 30.0) if kind != "fatal" else 60.0)
+            log.warning("%s (%s) unavailable (%s); failing over", ep.label, ep.model, str(e)[:120])
+            log_trace("planner_failover", provider=ep.provider_id, model=ep.model, kind=kind, error=str(e)[:180])
+            return None
+
+    async def plan_step(
+        self,
+        goal: str,
+        screen: ScreenState,
+        history: list[str],
+        conversation_context: list[str],
+        admin_profile: str = "",
+    ) -> StepPlan:
+        had_any_ai = False
+        last_err: Optional[Exception] = None
+
+        # 1. Google Gemini + Gemma 4 pool (includes 100% Free-Tier Gemma 4 models)
+        try:
+            plan = await self.gemini.plan_step(goal, screen, history, conversation_context, admin_profile)
+            self.last_provider_used = f"gemini:{self.gemini.model}"
+            return plan
+        except PlannerConfigError:
+            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            had_any_ai = True
+            last_err = e
+
+        # 2. Configured Free Cloud OpenAI-compatible providers (Groq, Cerebras, OpenRouter :free, Mistral, GitHub, NIM, HF)
+        for ep in configured_free_cloud_endpoints():
+            had_any_ai = True
+            plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile)
+            if plan is not None:
+                return plan
+
+        # 3. Auto-discovered Local AI Servers (Ollama / LM Studio / Jan / llama.cpp) unless disabled
+        if (os.environ.get("DOT_LOCAL_FALLBACK") or "auto").strip().lower() not in {"0", "false", "off"}:
+            local_eps = await discover_local_endpoints()
+            for ep in local_eps:
+                had_any_ai = True
+                plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile)
+                if plan is not None:
+                    return plan
+
+        # 4. Zero-API Deterministic OS & AX-Tree Fallback (succeeds even completely offline!)
+        local_plan = plan_locally(goal, screen, history)
+        if local_plan is not None:
+            self.last_provider_used = "local-skill"
+            log_trace("planner_ok", provider="local-skill", model="deterministic", status=local_plan.status, verb=local_plan.hud_verb)
+            return local_plan
+
+        if not had_any_ai:
+            raise PlannerConfigError(free_setup_instructions(), hud_label="Add Free AI Key")
+        raise AllProvidersExhaustedError(str(last_err) if last_err else free_setup_instructions())
+
+
+async def provider_status_report() -> dict[str, Any]:
+    """Return non-secret status of all free cloud & local AI providers."""
+    gemini_keys = collect_gemini_keys()
+    cloud_eps = configured_free_cloud_endpoints()
+    local_eps = await discover_local_endpoints(force_refresh=True)
+    return {
+        "brain_mode": (os.environ.get("DOT_BRAIN") or "auto").strip().lower(),
+        "gemini": {
+            "configured": bool(gemini_keys),
+            "key_count": len(gemini_keys),
+            "models": list(FALLBACK_GEMINI_MODELS),
+        },
+        "free_cloud": [
+            {"provider": ep.provider_id, "label": ep.label, "model": ep.model, "vision": ep.supports_vision}
+            for ep in cloud_eps
+        ],
+        "local_servers": [
+            {"provider": ep.provider_id, "label": ep.label, "model": ep.model, "vision": ep.supports_vision, "base_url": ep.base_url}
+            for ep in local_eps
+        ],
+        "offline_skill_engine": True,
+    }
 
 
 def make_planner() -> PlannerProvider:
-    brain = (os.environ.get("DOT_BRAIN") or os.environ.get("PUNI_BRAIN") or "gemini").strip().lower()
+    brain = (os.environ.get("DOT_BRAIN") or os.environ.get("PUNI_BRAIN") or "auto").strip().lower()
     if brain in {"openai", "ollama", "local"}:
         return OpenAICompatiblePlanner()
-    return GeminiPlanner()
+    return FreeCascadePlanner()

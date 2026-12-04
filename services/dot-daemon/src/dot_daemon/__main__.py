@@ -16,7 +16,7 @@ HOST = "127.0.0.1"  # never bind publicly: raw audio/OS control stay local
 
 
 def main() -> None:
-    # Auto-load repo root .env (/Users/adityakumar/puni/.env) and local .env if present
+    # Auto-load repo root .env (/Users/adityakumar/dot/.env) and local .env if present
     repo_env = Path(__file__).resolve().parents[4] / ".env"
     load_dotenv(repo_env)
     load_dotenv()

@@ -42,6 +42,12 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
         return {"ok": True, "version": __version__, "state": rt.hud.state,
                 "adapter": rt.router.adapter.name, "permissions": perms, "clients": len(rt.clients)}
 
+    @app.get("/providers")
+    async def providers() -> dict:
+        from .planner.providers import provider_status_report
+
+        return await provider_status_report()
+
     if debug:
         from .safety.tiers import ActionSpec
 
