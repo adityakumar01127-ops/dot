@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import logging
+from pathlib import Path
 
+from dotenv import load_dotenv
 import uvicorn
 
 from .app import create_app
@@ -14,6 +16,10 @@ HOST = "127.0.0.1"  # never bind publicly: raw audio/OS control stay local
 
 
 def main() -> None:
+    # Auto-load repo root .env (/Users/adityakumar/puni/.env) and local .env if present
+    repo_env = Path(__file__).resolve().parents[4] / ".env"
+    load_dotenv(repo_env)
+    load_dotenv()
     ap = argparse.ArgumentParser(prog="puni-daemon")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--voice", action="store_true", help="start mic/VAD/STT pipeline (needs `voice` extra)")

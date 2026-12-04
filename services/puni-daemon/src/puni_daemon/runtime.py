@@ -54,6 +54,7 @@ class PuniRuntime:
         self.router = PermissionRouter(adapter or NullAdapter(), self.gate, self.set_state, self._emit_result)
         self.tts = tts
         self.barge_in = BargeInController(tts, self.set_state, self.router.clear_queue, lambda: self.hud.state)
+        self.on_client_state_change: Optional[Any] = None
         self.interrupts = 0
 
     # --- outbound --------------------------------------------------------------
@@ -131,6 +132,8 @@ class PuniRuntime:
                 return rpc_error(INVALID_PARAMS, "CONFIRM is daemon-owned", id_)
             try:
                 await self.set_state(msg.params.state, label=msg.params.label)
+                if self.on_client_state_change is not None:
+                    self.on_client_state_change(msg.params.state)
             except InvalidTransition as e:
                 return rpc_error(INVALID_PARAMS, str(e), id_)
         elif isinstance(msg, VoiceTranscript):

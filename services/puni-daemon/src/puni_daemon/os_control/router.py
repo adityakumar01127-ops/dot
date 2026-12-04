@@ -59,8 +59,8 @@ class PermissionRouter:
             self._current.cancel()
 
     # --- execution --------------------------------------------------------------
-    async def execute(self, action: ActionSpec) -> OsActionResultParams:
-        self._current = asyncio.ensure_future(self._execute(action))
+    async def execute(self, action: ActionSpec, *, keep_acting: bool = False) -> OsActionResultParams:
+        self._current = asyncio.ensure_future(self._execute(action, keep_acting=keep_acting))
         try:
             return await self._current
         except asyncio.CancelledError:
@@ -71,7 +71,7 @@ class PermissionRouter:
         finally:
             self._current = None
 
-    async def _execute(self, action: ActionSpec) -> OsActionResultParams:
+    async def _execute(self, action: ActionSpec, *, keep_acting: bool = False) -> OsActionResultParams:
         tier = classify(action)
         if tier is Tier.T2:
             decision = await self.gate.request(action)
@@ -102,7 +102,7 @@ class PermissionRouter:
             log.exception("action %s failed", action.action_id)
             result = OsActionResultParams(action_id=action.action_id, status="error", tier=int(tier),
                                           detail=f"{type(e).__name__}: {e}"[:500])
-        if tier is not Tier.T0:
+        if tier is not Tier.T0 and not keep_acting:
             await self._set_state("DORMANT")
         await self._emit(result)
         return result

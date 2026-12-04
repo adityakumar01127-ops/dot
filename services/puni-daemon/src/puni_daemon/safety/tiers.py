@@ -12,25 +12,30 @@ from typing import Any, Optional
 
 
 class Tier(IntEnum):
-    T0 = 0  # auto: read-only / navigation
-    T1 = 1  # reversible
+    T0 = 0  # auto: read-only / navigation / waiting
+    T1 = 1  # reversible UI interaction
     T2 = 2  # mandatory human gate
 
 
-TIER0_KINDS = frozenset({"tree.inspect", "scroll", "window.focus", "media.control", "window.active"})
-TIER1_KINDS = frozenset({"type.text", "app.open", "click"})
+TIER0_KINDS = frozenset({
+    "tree.inspect", "screen.observe", "scroll", "window.focus", "media.control", "window.active", "wait",
+})
+TIER1_KINDS = frozenset({
+    "type.text", "app.open", "url.open", "click", "double_click", "right_click", "key.press",
+})
 TIER2_KINDS = frozenset({
     "file.delete", "file.overwrite", "message.send", "email.send", "shell.exec",
     "network.write", "payment", "password.type",
 })
 
 TIER2_LABEL_RE = re.compile(
-    r"\b(delete|remove|trash|erase|send|submit|post|pay|payment|checkout|purchase|buy|"
+    r"\b(delete|remove|trash|erase|send|submit|post|publish|pay|payment|checkout|purchase|buy|"
     r"transfer|sudo|format|uninstall|empty\s+trash|confirm\s+order)\b",
     re.IGNORECASE,
 )
 SECURE_ROLES = frozenset({"AXSecureTextField", "password", "PasswordBox", "secure_text"})
 SHELL_ESCALATION_RE = re.compile(r"\b(sudo|rm\s+-rf?|curl|wget|scp|ssh|mkfs|dd)\b")
+DESTRUCTIVE_KEYS = frozenset({"backspace", "delete", "forwarddelete"})
 
 
 @dataclass(frozen=True)
@@ -55,6 +60,8 @@ class ActionSpec:
 
 
 def classify(action: ActionSpec) -> Tier:
+    if action.args.get("require_confirmation") is True:
+        return Tier.T2
     if action.kind in TIER2_KINDS:
         return Tier.T2
     if action.target_role in SECURE_ROLES:
@@ -63,6 +70,12 @@ def classify(action: ActionSpec) -> Tier:
         return Tier.T2
     if action.text and action.kind == "type.text" and SHELL_ESCALATION_RE.search(action.text):
         return Tier.T2
+    # Cmd+Backspace / Cmd+Delete moves files or photos to Trash on macOS
+    if action.kind == "key.press":
+        key = str(action.args.get("key", "")).lower()
+        mods = {str(m).lower() for m in (action.args.get("modifiers") or [])}
+        if key in DESTRUCTIVE_KEYS and ("cmd" in mods or "command" in mods or "super" in mods):
+            return Tier.T2
     if action.kind in TIER1_KINDS:
         return Tier.T1
     if action.kind in TIER0_KINDS:

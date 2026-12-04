@@ -5,7 +5,7 @@ import ctypes
 from ctypes import wintypes
 
 from ..safety.tiers import ActionSpec
-from .base import UINode, WindowInfo
+from .base import ScreenState, UINode, WindowInfo
 
 
 class WindowsAdapter:  # pragma: no cover - exercised only on Windows
@@ -26,6 +26,9 @@ class WindowsAdapter:  # pragma: no cover - exercised only on Windows
 
     def inspect_tree(self, max_depth: int = 3) -> UINode:
         return UINode(role="Window", title=self.active_window().title)
+
+    def observe_screen(self, include_screenshot: bool = True) -> ScreenState:
+        return ScreenState(window=self.active_window(), screen_width=1920, screen_height=1080)
 
     def perform(self, action: ActionSpec) -> str:
         if action.kind == "window.active":

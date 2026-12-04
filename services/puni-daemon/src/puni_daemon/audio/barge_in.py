@@ -12,11 +12,13 @@ log = logging.getLogger(__name__)
 
 class BargeInController:
     def __init__(self, tts: Optional[TTS], set_state: Callable[..., Awaitable[None]],
-                 clear_os_queue: Callable[[], int], get_state: Callable[[], str]) -> None:
+                 clear_os_queue: Callable[[], int], get_state: Callable[[], str],
+                 *, wake_on_any_speech: bool = True) -> None:
         self.tts = tts
         self._set_state = set_state
         self._clear_os_queue = clear_os_queue
         self._get_state = get_state
+        self.wake_on_any_speech = wake_on_any_speech
         self._llm_tasks: set[asyncio.Task] = set()
 
     def track_llm(self, task: asyncio.Task) -> asyncio.Task:
@@ -40,7 +42,7 @@ class BargeInController:
         speaking = self.tts is not None and self.tts.is_playing
         busy = speaking or bool(self._llm_tasks) or self._get_state() == "ACTING"
         if not busy:
-            if self._get_state() == "DORMANT":
+            if self.wake_on_any_speech and self._get_state() == "DORMANT":
                 await self._set_state("LISTENING")
             return False
         log.info("barge-in: speaking=%s llm=%d", speaking, len(self._llm_tasks))
