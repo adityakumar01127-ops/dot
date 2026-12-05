@@ -422,3 +422,20 @@ async def test_voice_router_guards_acting_hijack_and_incomplete_verb():
     assert vr.in_followup_window is False
     await vr.on_transcript("We're doing it", True, 0.6)
     assert calls == 0
+
+
+def test_tier2_catches_sending_inflections_and_stt_filters_gibberish_loop():
+    from dot_daemon.audio.stt import clean_whisper_output
+    from dot_daemon.safety.tiers import ActionSpec, Tier, classify
+
+    assert classify(ActionSpec(kind="type.text", target_label="Sending Hi to Puneet", text="Hi")) == Tier.T2
+    assert classify(ActionSpec(kind="click", target_label="Posting to LinkedIn")) == Tier.T2
+    assert classify(ActionSpec(kind="click", target_label="Deleting photo")) == Tier.T2
+    assert classify(ActionSpec(kind="click", target_label="Puneet ko Hi bhej raha")) == Tier.T2
+
+    assert clean_whisper_output(
+        "Stokan la campi tifas, stokan la mia pente chist, stokan la mia pente chist.",
+        0.50,
+        3.0,
+    ) == ""
+    assert clean_whisper_output("Hey Dot, open Photos", 0.72, 1.5) == "Hey Dot, open Photos"

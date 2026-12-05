@@ -96,7 +96,7 @@ _ENROLL_PROMPTS = [
     "Phrase 3/3 (Security): Speak naturally — “Mera device sirf mere aawaz se chalna chahiye.”",
 ]
 
-MIN_FOLLOWUP_CONFIDENCE = 0.50
+MIN_FOLLOWUP_CONFIDENCE = 0.54
 
 
 def strip_tts_echo(transcript: str, last_spoken: str) -> str:

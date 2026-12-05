@@ -39,6 +39,14 @@ def clean_whisper_output(text: str, confidence: Optional[float], duration_s: flo
         return ""
     # Collapse mild repeated comma clauses while preserving real leading command
     parts = [p.strip() for p in cleaned.split(",") if p.strip()]
+    # Filter low-confidence Whisper multi-word phrase loops (e.g. "foo bar baz, foo bar baz")
+    if (
+        len(parts) >= 2
+        and parts[-1].lower().strip(".!?") == parts[-2].lower().strip(".!?")
+        and len(parts[-1].split()) >= 3
+        and (confidence is None or confidence < 0.60)
+    ):
+        return ""
     if len(parts) >= 4 and len(set(p.lower() for p in parts[-4:])) <= 2:
         dedup: list[str] = []
         for p in parts:

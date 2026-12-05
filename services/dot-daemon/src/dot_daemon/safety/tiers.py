@@ -34,8 +34,9 @@ TIER2_KINDS = frozenset({
 })
 
 TIER2_LABEL_RE = re.compile(
-    r"\b(delete|remove|trash|erase|send|submit|post|publish|pay|payment|checkout|purchase|buy|"
-    r"transfer|sudo|format|uninstall|empty\s+trash|confirm\s+order)\b",
+    r"\b(delet(?:e|ing)|remov(?:e|ing)|trash(?:ing)?|eras(?:e|ing)|send(?:ing)?|submit(?:ting)?|"
+    r"post(?:ing)?|publish(?:ing)?|pay(?:ing|ment)?|checkout|purchas(?:e|ing)|buy(?:ing)?|"
+    r"transfer(?:ring)?|sudo|format|uninstall(?:ing)?|empty\s+trash|confirm\s+order|bhej(?:na|o| raha)?)\b",
     re.IGNORECASE,
 )
 SECURE_ROLES = frozenset({"AXSecureTextField", "password", "PasswordBox", "secure_text"})

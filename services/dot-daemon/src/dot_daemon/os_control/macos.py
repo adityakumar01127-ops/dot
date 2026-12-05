@@ -441,7 +441,26 @@ class MacOSAdapter:
     def _type_unicode(self, text: str) -> None:
         self._require_ax()
         Q = _quartz()
-        # Chunk into 16 UTF-16 code units per event for universal app compatibility
+        # iPhone Mirroring often drops CGEventKeyboardSetUnicodeString(keycode=0);
+        # use real virtual keycodes for ASCII or clipboard paste for Unicode/emoji.
+        front_app = (self.active_window().app_name or "").lower()
+        if "iphone mirroring" in front_app:
+            if all(ch.lower() in _KEYCODES or ch == " " for ch in text):
+                for ch in text:
+                    if ch == " ":
+                        self._key_press("space")
+                    elif ch.isupper():
+                        self._key_press(ch.lower(), ["shift"])
+                    else:
+                        self._key_press(ch)
+                    time.sleep(0.018)
+                return
+            subprocess.run(["pbcopy"], input=text, text=True, timeout=3, check=False)
+            time.sleep(0.05)
+            self._key_press("v", ["cmd"])
+            return
+
+        # Chunk into 16 UTF-16 code units per event for universal macOS app compatibility
         for i in range(0, len(text), 16):
             chunk = text[i : i + 16]
             down = Q.CGEventCreateKeyboardEvent(None, 0, True)

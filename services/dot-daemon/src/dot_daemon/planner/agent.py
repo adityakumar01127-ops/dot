@@ -329,7 +329,10 @@ class AgentLoop:
             await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
             res = await self.rt.router.execute(spec, keep_acting=True)
             log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
-            history.append(f"{plan.hud_verb} [{spec.kind}] -> {res.status} ({(res.detail or '')[:240]})")
+            # Record strictly factual primitive results (never the model's optimistic hud_verb!)
+            # so the model must verify completion against the live screenshot instead of trusting past claims.
+            verify_note = " — verify visually on live screenshot before claiming done" if spec.kind in {"type.text", "click", "key.press"} else ""
+            history.append(f"[{spec.kind}] -> {res.status} ({(res.detail or '')[:220]}){verify_note}")
 
             if res.status in {"denied", "aborted"}:
                 log.info("goal stopped because step %d returned %s", step_idx, res.status)
