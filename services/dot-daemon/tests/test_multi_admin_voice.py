@@ -132,3 +132,35 @@ def test_studio_voice_admin_endpoints(tmp_path: Path):
     r_del = client.delete(f"/voice/admins/{a1['id']}")
     assert r_del.status_code == 200
     assert r_del.json()["admins"] == []
+
+
+def test_enroll_capture_accepts_json_body_without_422(tmp_path: Path, monkeypatch):
+    import sys
+    import types
+    import numpy as np
+
+    rt = DotRuntime(adapter=NullAdapter())
+    vault = AdminVault(vault_dir=tmp_path, key_provider=_fixed_key)
+    gate = AdminAuthGate(vault, embed_fn=lambda _s: [1.0, 0.0, 0.0, 0.0])
+    rt._vault = vault  # type: ignore[attr-defined]
+    rt._auth_gate = gate  # type: ignore[attr-defined]
+
+    fake_sd = types.SimpleNamespace(
+        rec=lambda frames, **kw: np.full((frames, 1), 0.1, dtype=np.float32),
+        wait=lambda: None,
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", fake_sd)
+
+    client = TestClient(create_app(runtime=rt))
+    for expected_step in (1, 2, 3):
+        resp = client.post(
+            "/voice/enroll/capture",
+            json={"name": "Aditya", "duration_s": 1.5, "reset": expected_step == 1},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["step"] == expected_step
+        assert data["done"] is (expected_step == 3)
+
+    assert vault.is_voice_enrolled is True
+    assert vault.list_admins_public()[0]["name"] == "Aditya"

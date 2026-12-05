@@ -23,6 +23,12 @@ ALLOWED_ORIGINS = {None, "tauri://localhost", "http://tauri.localhost", "https:/
                    "http://localhost:1420", "http://127.0.0.1:1420"}
 
 
+class EnrollCaptureRequest(BaseModel):
+    name: str = "Primary Admin"
+    duration_s: float = 3.2
+    reset: bool = False
+
+
 def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug: bool = False) -> FastAPI:
     rt = runtime or DotRuntime()
 
@@ -66,11 +72,6 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             g = AdminAuthGate(_get_vault())
             rt._auth_gate = g  # type: ignore[attr-defined]
         return g
-
-    class EnrollCaptureRequest(BaseModel):
-        name: str = "Primary Admin"
-        duration_s: float = 3.2
-        reset: bool = False
 
     @app.get("/health")
     @app.get("/healthz")
