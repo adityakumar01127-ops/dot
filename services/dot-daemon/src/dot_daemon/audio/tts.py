@@ -30,6 +30,7 @@ class MacOSSayTTS:
         self._lock = threading.Lock()
         self._playing = False
         self.last_ended_monotonic: float = 0.0
+        self.last_spoken_text: str = ""
 
     @property
     def is_playing(self) -> bool:
@@ -48,6 +49,7 @@ class MacOSSayTTS:
         clean = text.strip()
         if not clean or sys.platform != "darwin":
             return
+        self.last_spoken_text = clean
         voice = self.hi_voice if is_devanagari(clean) else self.en_voice
         self._playing = True
         try:
@@ -83,6 +85,7 @@ class KokoroTTS:
         self._cancel = threading.Event()
         self._playing = False
         self.last_ended_monotonic: float = 0.0
+        self.last_spoken_text: str = ""
 
     @property
     def is_playing(self) -> bool:
@@ -120,6 +123,7 @@ class KokoroTTS:
 
     async def speak(self, text: str) -> None:
         self._cancel.clear()
+        self.last_spoken_text = text.strip()
         self._playing = True
         try:
             await asyncio.to_thread(self._run, text)

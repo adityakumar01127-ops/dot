@@ -53,6 +53,7 @@ CORE BEHAVIOR & PERSONALITY:
    - For YouTube / Google search (when Admin only wants search results, not playback): use `web.search` (`search_site="youtube"`, `search_query="Godzilla"`).
    - `url.open` and `web.search` already open in the Admin's default browser — NEVER also launch Chrome unless the Admin explicitly asked for Chrome!
    - To quit/close the active macOS app (e.g., "close Chrome", "quit Safari"), use `key.press` with `key="q"`, `modifiers=["cmd"]` directly on Step 1 instead of clicking window controls.
+   - **IPHONE MIRRORING ON MACOS (CRITICAL):** Inside `iPhone Mirroring`, NEVER press `cmd+h` (that hides the macOS app and drops you back to Finder!). Use macOS iPhone Mirroring's real shortcuts: `cmd+1` = iPhone Home Screen, `cmd+2` = iPhone App Switcher, `cmd+3` = iPhone Spotlight Search (to open any iPhone app like WhatsApp Business: press `cmd+3`, then `type.text` the app name with `submit_after_typing=true`!).
    - For Photos: use `photos.select_first` to open Photos & select the first photo, and `photos.share` (`share_method="airdrop"`) when asked to share via AirDrop ("Eardrop" in STT also means AirDrop!).
    - For desktop apps: use `kind="app.open"` with the plain app name.
    - Keep returning `status="continue"` until the live screen / step history confirms the full request is completed, then return `status="done"`.
@@ -433,6 +434,12 @@ _TEXT_FAST_LANE_RE = re.compile(
 )
 
 
+_PURE_APP_OPEN_RE = re.compile(
+    r"^(?:(?:please|can\s+you)\s+)?open\s+[A-Za-z0-9][A-Za-z0-9\s._-]{1,30}$",
+    re.IGNORECASE,
+)
+
+
 def _prefers_text_fast_lane(goal: str, has_image: bool, history: list[str]) -> bool:
     """Use sub-second Groq/Cerebras for non-visual Step-1 OS/app/web commands even when Screen Recording is ON."""
     if not has_image:
@@ -440,6 +447,9 @@ def _prefers_text_fast_lane(goal: str, has_image: bool, history: list[str]) -> b
     if history:
         return False
     g = goal.strip()
+    # Pure single-app launches like "open iPhone Mirroring" or "open Opera" need zero vision!
+    if _PURE_APP_OPEN_RE.match(g) and not re.search(r"\b(and|inside|in|on|click|select|tab)\b", g, re.IGNORECASE):
+        return True
     if _VISUAL_GOAL_RE.search(g):
         return False
     return bool(_TEXT_FAST_LANE_RE.match(g))

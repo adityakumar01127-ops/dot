@@ -62,7 +62,11 @@ _STOP_PHRASES = (
     "go to sleep", "nevermind", "never mind", "stop listening",
     "standby", "stand by", "chup raho", "so jao",
     "ruk jao", "band karo", "रुक जाओ", "बंद करो",
+    "bye man", "bye dot", "stop it", "stop dot",
 )
+_INCOMPLETE_VERBS = frozenset({
+    "open", "close", "play", "watch", "search", "click", "find", "send", "type", "delete",
+})
 
 _DELETE_TEST_RE = re.compile(r"\bdelete\s+(?:the\s+)?(?:test|demo)\s+file\b", re.IGNORECASE)
 _ENROLL_RE = re.compile(r"\b(?:enroll|register|save)\s+(?:my\s+)?(?:admin\s+)?voice\b", re.IGNORECASE)
@@ -92,7 +96,28 @@ _ENROLL_PROMPTS = [
     "Phrase 3/3 (Security): Speak naturally — “Mera device sirf mere aawaz se chalna chahiye.”",
 ]
 
-MIN_FOLLOWUP_CONFIDENCE = 0.45
+MIN_FOLLOWUP_CONFIDENCE = 0.50
+
+
+def strip_tts_echo(transcript: str, last_spoken: str) -> str:
+    """Strip leading/full self-TTS speaker bleed from a newly transcribed utterance."""
+    if not last_spoken or not transcript:
+        return transcript
+    spoken_clean = re.sub(r"[^\w\s\u0900-\u097F]", "", last_spoken).strip().lower()
+    if len(spoken_clean) < 6:
+        return transcript
+    # Match word-by-word prefix against Dot's last spoken sentence
+    spoken_words = spoken_clean.split()
+    raw_words = transcript.split()
+    matched = 0
+    for rw, sw in zip(raw_words, spoken_words):
+        if re.sub(r"[^\w\u0900-\u097F]", "", rw).lower() == sw:
+            matched += 1
+        else:
+            break
+    if matched >= max(3, int(len(spoken_words) * 0.7)):
+        return " ".join(raw_words[matched:]).strip(" .,-!?।")
+    return transcript
 
 
 def _normalize(text: str) -> str:
@@ -166,6 +191,9 @@ class VoiceIntentRouter:
 
     @property
     def in_followup_window(self) -> bool:
+        # Never allow un-woken ambient chatter to hijack an actively running ACTING task!
+        if self.rt.hud.state == "ACTING":
+            return False
         return time.monotonic() < self._active_until or self.rt.hud.state in {"LISTENING", "INTERACT"}
 
     def open_followup_window(self, duration_s: Optional[float] = None) -> None:
@@ -324,6 +352,15 @@ class VoiceIntentRouter:
             return
 
         clean = _normalize(text)
+        # Strip Dot's own recent TTS speaker echo if it bled into the start of the utterance
+        if self.rt.tts is not None:
+            last_spoken = getattr(self.rt.tts, "last_spoken_text", "")
+            ended_at = getattr(self.rt.tts, "last_ended_monotonic", 0.0)
+            if last_spoken and (self.rt.tts.is_playing or (time.monotonic() - ended_at) <= 6.0):
+                stripped = strip_tts_echo(clean, last_spoken)
+                if stripped != clean:
+                    log.info("stripped self-TTS echo prefix: %r -> %r", clean, stripped)
+                    clean = stripped
         lower = re.sub(r"[^\w\s\u0900-\u097F]", "", clean).strip().lower()
         log.info("voice transcript: %r (clean=%r, conf=%s, state=%s)", text, clean, confidence, self.rt.hud.state)
 
@@ -421,8 +458,9 @@ class VoiceIntentRouter:
         if self.vault is not None and goal:
             self.vault.record_audit(actor=chk.band, event="voice_command", speaker_score=chk.score, detail=goal)
 
-        if woke and not command:
-            await self.rt.set_state("LISTENING", label="Listening…")
+        if woke and (not command or command.lower().strip() in _INCOMPLETE_VERBS):
+            verb_prompt = f"{command.title()} what? Listening…" if command else "Listening…"
+            await self.rt.set_state("LISTENING", label=verb_prompt[:48])
             self.open_followup_window(12.0)
             return
 

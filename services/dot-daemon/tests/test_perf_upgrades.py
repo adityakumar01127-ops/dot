@@ -374,3 +374,51 @@ def test_daemon_status_endpoint_and_studio_cors():
     assert "voice_enrolled" in body
     assert "recent_events" in body
     assert r_status.headers.get("access-control-allow-origin") == "tauri://localhost"
+
+
+def test_strip_tts_echo_and_iphone_mirroring_fast_lane():
+    from dot_daemon.planner.providers import _prefers_text_fast_lane
+    from dot_daemon.voice_router import strip_tts_echo
+
+    assert strip_tts_echo(
+        "iPhone mirroring is open and ready for you. Open WhatsApp business in iPhone mirroring app",
+        "iPhone Mirroring is open and ready for you.",
+    ) == "Open WhatsApp business in iPhone mirroring app"
+    assert strip_tts_echo(
+        "What would you like to do next? iPhone mirroring",
+        "What would you like to do next?",
+    ) == "iPhone mirroring"
+    assert strip_tts_echo("What would you like to do next?", "What would you like to do next?") == ""
+
+    assert _prefers_text_fast_lane("open iPhone Mirroring", has_image=True, history=[]) is True
+    assert _prefers_text_fast_lane("open WhatsApp in iPhone Mirroring", has_image=True, history=[]) is False
+
+
+async def test_voice_router_guards_acting_hijack_and_incomplete_verb():
+    from dot_daemon.runtime import DotRuntime
+    from dot_daemon.voice_router import VoiceIntentRouter
+
+    calls = 0
+
+    class CountingPlanner:
+        name = "counting"
+
+        async def plan_step(self, goal, screen, history, ctx, admin_profile=""):
+            nonlocal calls
+            calls += 1
+            return StepPlan(thought="ok", status="done", hud_verb="Done")
+
+    rt = DotRuntime(adapter=NullAdapter())
+    vr = VoiceIntentRouter(rt, planner=CountingPlanner(), followup_window_s=10.0)
+
+    # 1. Incomplete wake verb ("Hey Dot, open") stays in LISTENING without calling planner
+    await vr.on_transcript("Hey Dot, open", True, 0.7)
+    assert rt.hud.state == "LISTENING"
+    assert calls == 0
+
+    # 2. Un-woken ambient speech while ACTING must NOT hijack active task
+    await rt.set_state("ACTING", label="Working")
+    vr.open_followup_window(10.0)
+    assert vr.in_followup_window is False
+    await vr.on_transcript("We're doing it", True, 0.6)
+    assert calls == 0
