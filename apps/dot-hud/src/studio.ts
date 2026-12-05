@@ -40,9 +40,9 @@ interface DaemonStatus {
 }
 
 const DEFAULT_PROMPTS = [
-  "Hey Dot, open my workspace and check updates.",
-  "Hey Dot, Photos kholo aur pehli photo dikhao.",
+  "My voice unlocks this device for secure hands-free work.",
   "Mera device sirf meri aawaz se chalna chahiye.",
+  "Confirm my identity so background videos are always ignored.",
 ];
 let enrollStep = 0;
 

@@ -347,6 +347,9 @@ class VoiceIntentRouter:
 
     # --- Spoken transcript handler ---------------------------------------------
     async def on_transcript(self, text: str, is_final: bool, confidence: Optional[float]) -> None:
+        # Never execute live voice commands while Dot Studio is recording an enrollment phrase!
+        if time.monotonic() < getattr(self.rt, "_enroll_mute_until", 0.0):
+            return
         await self.rt.emit_transcript(text, is_final, confidence)
         if not is_final:
             return

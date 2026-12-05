@@ -120,9 +120,9 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
         }
 
     _ENROLL_PHRASES = [
-        "Hey Dot, open my workspace and check updates.",
-        "Hey Dot, Photos kholo aur pehli photo dikhao.",
+        "My voice unlocks this device for secure hands-free work.",
         "Mera device sirf meri aawaz se chalna chahiye.",
+        "Confirm my identity so background videos are always ignored.",
     ]
 
     @app.get("/voice/admins")
@@ -153,12 +153,18 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             emb = _get_auth_gate().extract_embedding(samples)
             return emb, rms
 
+        # Suppress normal wake/command routing while capturing an enrollment phrase (+2s tail)
+        import time as _time
+
+        rt._enroll_mute_until = _time.monotonic() + dur + 2.5  # type: ignore[attr-defined]
         try:
             emb, rms = await asyncio.to_thread(_record_and_embed)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Voice capture failed: {e}") from e
+        finally:
+            rt._enroll_mute_until = _time.monotonic() + 1.5  # type: ignore[attr-defined]
 
         buf = enroll_sessions.setdefault(clean_name, [])
         buf.append(emb)
