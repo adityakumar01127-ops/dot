@@ -10,7 +10,7 @@ from typing import Optional
 from ..audio.earcons import play_earcon
 from ..modality import choose_modality
 from ..os_control.base import ScreenState, UIElement
-from ..os_control.som import compute_screen_diff, crop_zoom_jpeg, did_screen_change
+from ..os_control.som import compute_screen_diff, did_screen_change
 from ..runtime import DotRuntime
 from ..safety.tiers import ActionSpec
 from ..security.memory import AdminBehaviorStore
@@ -360,33 +360,25 @@ class AgentLoop:
                     if not changed:
                         consecutive_noop += 1
                         last_action_noop = True
-                        if consecutive_noop >= 2:
-                            log.warning("halting honestly after 2 consecutive no-effect UI actions (%s)", prev_kind)
+                        if consecutive_noop >= 4:
+                            log.warning("halting honestly after 4 consecutive no-effect UI actions (%s)", prev_kind)
                             self.conversation_context.append(
                                 f"Admin: {goal} -> Stuck ({prev_kind} had no visual effect in {screen.window.app_name})"
                             )
                             self.conversation_context = self.conversation_context[-10:]
                             await self.rt.set_state(
                                 "INTERACT",
-                                label="Action had no effect",
-                                message=f"{prev_kind} produced no visible screen change after retrying with a 2× zoomed view. Please check window focus or complete this step.",
+                                label="Step needed help",
+                                message=f"{prev_kind} had no effect after {consecutive_noop} attempts in {screen.window.app_name or 'active app'}. Click the target field/button manually or clarify.",
                                 choices=["Cancel"],
                                 attention=True,
                             )
                             return "interact_open"
+                        # Keep FULL annotated screenshot (never crop/zoom blind the planner to dropdowns or error banners!)
                         history.append(
-                            f"NO_SCREEN_CHANGE: {prev_kind} produced zero visual change (mae={g_mae}) — DO NOT claim done! "
-                            "Inspect the 2x zoomed crosshair crop, pick an [id] element or adjusted 0..1000 x_norm/y_norm, "
-                            "or use browser.switch_tab / key.press / keyboard shortcut."
+                            f"NO_SCREEN_CHANGE ({consecutive_noop}/3): {prev_kind} produced no visible change (mae={g_mae}) — "
+                            "check the full screenshot for validation errors, dropdown lists, or unfocused fields; try selecting a different [id], scrolling, pressing Tab/Return, or waiting."
                         )
-                        if focus_xy is not None:
-                            screen.screenshot_jpeg_b64 = crop_zoom_jpeg(
-                                curr_raw,
-                                focus_xy[0],
-                                focus_xy[1],
-                                screen.screen_width,
-                                screen.screen_height,
-                            )
                     else:
                         consecutive_noop = 0
                         last_action_noop = False

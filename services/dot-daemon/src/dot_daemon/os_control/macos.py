@@ -49,6 +49,7 @@ _WEB_SHORTCUTS: dict[str, str] = {
 import urllib.parse
 
 _OVERLAY_OWNERS = frozenset({"Dot", "dot-hud", "puni-dot", "Window Server", "Dock", "Control Center", "Notification Center"})
+_BROWSER_APP_HINTS = ("safari", "chrome", "opera", "brave", "arc", "edge", "firefox")
 _INTERACTIVE_ROLES = frozenset({
     "AXButton", "AXTextField", "AXSearchField", "AXTextArea", "AXSecureTextField",
     "AXLink", "AXImage", "AXCell", "AXCheckBox", "AXRadioButton", "AXPopUpButton",
@@ -313,6 +314,14 @@ class MacOSAdapter:
         if info.pid is None:
             return []
         ax_app = AS.AXUIElementCreateApplication(info.pid)
+        app_low = (info.app_name or "").lower()
+        if any(b in app_low for b in _BROWSER_APP_HINTS):
+            # Prompt WebKit / Chromium lazily-populated web Accessibility trees to materialize DOM controls
+            try:
+                AS.AXUIElementSetAttributeValue(ax_app, "AXEnhancedUserInterface", True)
+                AS.AXUIElementSetAttributeValue(ax_app, "AXManualAccessibility", True)
+            except Exception:
+                pass
         root = _ax_attr(AS, ax_app, AS.kAXFocusedWindowAttribute) or ax_app
         sw, sh = screen_size or self.logical_screen_size()
         out: list[UIElement] = []

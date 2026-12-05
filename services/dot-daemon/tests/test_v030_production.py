@@ -203,9 +203,9 @@ class ScriptedStepPlanner:
 
 
 @pytest.mark.asyncio
-async def test_two_stage_noop_diff_zoomed_retry_and_honest_stop() -> None:
+async def test_two_stage_noop_diff_keeps_full_view_and_stops_after_repeated_failures() -> None:
     unchanged = _make_canvas_jpeg_b64(highlight_input=False)
-    adapter = StaticScreenAdapter([unchanged, unchanged, unchanged])
+    adapter = StaticScreenAdapter([unchanged, unchanged, unchanged, unchanged, unchanged])
     rt = DotRuntime(adapter=adapter)  # type: ignore[arg-type]
 
     planner = ScriptedStepPlanner([
@@ -216,10 +216,22 @@ async def test_two_stage_noop_diff_zoomed_retry_and_honest_stop() -> None:
             action=PlannedAction(kind="click", x_norm=500, y_norm=850),
         ),
         StepPlan(
-            thought="Retry slightly higher on zoomed crop",
+            thought="Adjust y slightly while keeping full screen view",
             status="continue",
-            hud_verb="Retrying input click",
+            hud_verb="Retrying click",
             action=PlannedAction(kind="click", x_norm=500, y_norm=800),
+        ),
+        StepPlan(
+            thought="Try alternate y coordinate",
+            status="continue",
+            hud_verb="Trying alternate field",
+            action=PlannedAction(kind="click", x_norm=480, y_norm=760),
+        ),
+        StepPlan(
+            thought="Try fourth location",
+            status="continue",
+            hud_verb="Final click attempt",
+            action=PlannedAction(kind="click", x_norm=480, y_norm=720),
         ),
         StepPlan(
             thought="Would lie done if not stopped",
@@ -234,12 +246,11 @@ async def test_two_stage_noop_diff_zoomed_retry_and_honest_stop() -> None:
 
     assert outcome == "interact_open"
     assert rt.hud.state == "INTERACT"
-    assert "no effect" in (rt.hud.snapshot.label or "").lower()
-    # Planner was only called TWICE (step 1 + zoomed retry step 2), then Stage-2 halted before step 3!
-    assert len(planner.seen_histories) == 2
+    assert "help" in (rt.hud.snapshot.label or "").lower()
+    # Planner ran 4 varied recovery steps with full-screen view (never blinded by 2x crop), then halted before fake done
+    assert len(planner.seen_histories) == 4
     assert any("NO_SCREEN_CHANGE" in h for h in planner.seen_histories[1])
-    # Step 2 received the 2x zoomed crosshair crop rather than the uncropped frame
-    assert planner.seen_screenshots[1] != unchanged
+    assert planner.seen_screenshots[1] == unchanged
 
 
 @pytest.mark.asyncio
