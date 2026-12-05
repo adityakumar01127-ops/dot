@@ -24,17 +24,20 @@ from .schema import PlannedAction, StepPlan
 log = logging.getLogger(__name__)
 
 MAX_STEPS = 8
-MAX_COMPOUND_STEPS = 18
+MAX_COMPOUND_STEPS = 20
 
 _COMPOUND_CUE_RE = re.compile(
-    r"\b(and\s+then|after\s+that|copy\s*(?:and\s*)?paste|research.*(?:post|linkedin|email|x\b)|"
-    r"chatgpt.*linkedin|linkedin.*post)\b",
+    r"\b(and\s+then|after\s+that|copy\s*(?:and\s*)?paste|research.*(?:post|linkedin|email|x\b|ppt|presentation)|"
+    r"chatgpt.*linkedin|linkedin.*post|book\s+.*ticket|train\s+ticket|flight\s+ticket|irctc|makemytrip|"
+    r"fill\s+.*form|checkout|make\s+.*ppt|create\s+.*ppt|presentation|slides|powerpoint|keynote)\b",
     re.IGNORECASE,
 )
 _KNOWN_APPS_RE = re.compile(
-    r"\b(chatgpt|claude|gemini|linkedin|youtube|safari|chrome|slack|whatsapp|gmail|mail|notes|notion|figma|vscode|terminal)\b",
+    r"\b(chatgpt|claude|gemini|linkedin|youtube|safari|chrome|opera|slack|whatsapp|gmail|mail|notes|notion|figma|vscode|terminal|keynote)\b",
     re.IGNORECASE,
 )
+_ONE_SHOT_COMPLETE_KINDS = frozenset({"media.play", "presentation.create"})
+_PIXEL_AT_RE = re.compile(r"@\(\s*(\d+)\s*,\s*(\d+)\s*\)")
 
 
 def estimate_step_budget(goal: str, base_max: int = MAX_STEPS) -> int:
@@ -103,6 +106,12 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
     elif k == "content.research_draft":
         args["query"] = (planned.search_query or planned.text or "").strip()
         args["platform"] = (planned.target_platform or planned.search_site or "linkedin").strip().lower()
+    elif k == "presentation.create":
+        args["query"] = (planned.search_query or planned.text or planned.target_label or "").strip()
+        if planned.slide_count is not None:
+            args["slide_count"] = max(2, min(int(planned.slide_count), 10))
+    elif k == "browser.switch_tab":
+        args["tab_query"] = (planned.tab_query or planned.search_query or planned.text or planned.target_label or "").strip()
     elif k == "social.compose":
         args["platform"] = (planned.target_platform or planned.search_site or "linkedin").strip().lower()
         if planned.text:
@@ -114,17 +123,25 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
     elif k == "browser.dom_click":
         dom_id = matched_el.dom_id if (matched_el and matched_el.dom_id is not None) else planned.element_id
         if dom_id is None:
-            raise ValueError("browser.dom_click requires element_id")
-        args["dom_id"] = int(dom_id)
-        if x is not None and y is not None:
+            if x is None or y is None:
+                raise ValueError("browser.dom_click requires element_id or x_norm/y_norm")
+            k = "click"
             args["x"], args["y"] = x, y
+        else:
+            args["dom_id"] = int(dom_id)
+            if x is not None and y is not None:
+                args["x"], args["y"] = x, y
     elif k == "browser.dom_type":
         dom_id = matched_el.dom_id if (matched_el and matched_el.dom_id is not None) else planned.element_id
         if dom_id is None:
-            raise ValueError("browser.dom_type requires element_id")
-        args["dom_id"] = int(dom_id)
-        if x is not None and y is not None:
+            if x is None or y is None:
+                raise ValueError("browser.dom_type requires element_id or x_norm/y_norm")
+            k = "type.text"
             args["x"], args["y"] = x, y
+        else:
+            args["dom_id"] = int(dom_id)
+            if x is not None and y is not None:
+                args["x"], args["y"] = x, y
         args["clear"] = bool(planned.clear_before_typing)
         args["submit"] = bool(planned.submit_after_typing)
     elif k in {"click", "double_click", "right_click"}:
@@ -166,6 +183,20 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
         text=planned.text,
         args=args,
     )
+
+
+def _format_history_detail(detail: str, screen: ScreenState) -> str:
+    """Rewrite raw logical pixel `@(x,y)` into normalized `0..1000` coords so VLMs never copy pixel coords into x_norm."""
+    sw = max(1, screen.screen_width)
+    sh = max(1, screen.screen_height)
+
+    def _repl(m: re.Match[str]) -> str:
+        px, py = int(m.group(1)), int(m.group(2))
+        nx = max(0, min(1000, int(round(px * 1000.0 / sw))))
+        ny = max(0, min(1000, int(round(py * 1000.0 / sh))))
+        return f"norm=({nx},{ny})"
+
+    return _PIXEL_AT_RE.sub(_repl, detail or "")[:220]
 
 
 async def _call_planner(
@@ -331,6 +362,10 @@ class AgentLoop:
                         last_action_noop = True
                         if consecutive_noop >= 2:
                             log.warning("halting honestly after 2 consecutive no-effect UI actions (%s)", prev_kind)
+                            self.conversation_context.append(
+                                f"Admin: {goal} -> Stuck ({prev_kind} had no visual effect in {screen.window.app_name})"
+                            )
+                            self.conversation_context = self.conversation_context[-10:]
                             await self.rt.set_state(
                                 "INTERACT",
                                 label="Action had no effect",
@@ -341,7 +376,8 @@ class AgentLoop:
                             return "interact_open"
                         history.append(
                             f"NO_SCREEN_CHANGE: {prev_kind} produced zero visual change (mae={g_mae}) — DO NOT claim done! "
-                            "Inspect the 2x zoomed crosshair crop or choose a different [id]/coordinate."
+                            "Inspect the 2x zoomed crosshair crop, pick an [id] element or adjusted 0..1000 x_norm/y_norm, "
+                            "or use browser.switch_tab / key.press / keyboard shortcut."
                         )
                         if focus_xy is not None:
                             screen.screenshot_jpeg_b64 = crop_zoom_jpeg(
@@ -440,7 +476,12 @@ class AgentLoop:
                     return "interact_open"
 
                 # Milestone checkpoint guard: prevent premature completion when compound sub-goals remain
-                if not tracker.can_finish_now(has_accompanying_action=plan.action is not None) and not milestone_warned:
+                one_shot = bool(plan.action is not None and plan.action.kind in _ONE_SHOT_COMPLETE_KINDS)
+                if (
+                    not one_shot
+                    and not tracker.can_finish_now(has_accompanying_action=plan.action is not None)
+                    and not milestone_warned
+                ):
                     milestone_warned = True
                     if plan.action is not None:
                         try:
@@ -448,7 +489,7 @@ class AgentLoop:
                             await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
                             res = await self.rt.router.execute(spec, keep_acting=True)
                             log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
-                            history.append(f"[{spec.kind}] -> {res.status} ({(res.detail or '')[:220]})")
+                            history.append(f"[{spec.kind}] -> {res.status} ({_format_history_detail(res.detail or '', screen)})")
                             if res.status in {"denied", "aborted"}:
                                 return res.status
                             if res.status == "ok":
@@ -473,7 +514,7 @@ class AgentLoop:
                     await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
                     res = await self.rt.router.execute(spec, keep_acting=True)
                     log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
-                    history.append(f"[{spec.kind}] -> {res.status} ({(res.detail or '')[:240]})")
+                    history.append(f"[{spec.kind}] -> {res.status} ({_format_history_detail(res.detail or '', screen)})")
                     if res.status in {"denied", "aborted"}:
                         log.info("goal stopped because step %d returned %s", step_idx, res.status)
                         return res.status
@@ -485,19 +526,19 @@ class AgentLoop:
                     self.playbooks.record_verified_run(goal, executed_specs)
                 play_earcon("done", enabled=self._earcons_enabled())
                 summary_note = plan.spoken_summary or plan.detail_message or plan.hud_verb
-                self.conversation_context.append(f"Admin: {goal} -> Done ({summary_note[:100]})")
-                self.conversation_context = self.conversation_context[-8:]
+                self.conversation_context.append(f"Admin: {goal} -> Done ({summary_note[:160]})")
+                self.conversation_context = self.conversation_context[-10:]
                 return await self._deliver_response(plan, input_source)
 
             if plan.status == "ask_admin":
                 q_note = plan.detail_message or plan.spoken_summary or plan.hud_verb
-                self.conversation_context.append(f"Admin: {goal} -> Dot asked: {q_note[:120]}")
-                self.conversation_context = self.conversation_context[-8:]
+                self.conversation_context.append(f"Admin: {goal} -> Dot asked: {q_note[:180]}")
+                self.conversation_context = self.conversation_context[-10:]
                 return await self._deliver_response(plan, input_source)
 
             if plan.status == "cannot_complete" or plan.action is None:
-                self.conversation_context.append(f"Admin: {goal} -> Blocked ({plan.thought[:80]})")
-                self.conversation_context = self.conversation_context[-8:]
+                self.conversation_context.append(f"Admin: {goal} -> Blocked ({plan.thought[:140]})")
+                self.conversation_context = self.conversation_context[-10:]
                 return await self._deliver_response(plan, input_source)
 
             try:
@@ -517,7 +558,7 @@ class AgentLoop:
                 if spec.kind in _DIFF_VERIFIED_KINDS
                 else ""
             )
-            history.append(f"[{spec.kind}] -> {res.status} ({(res.detail or '')[:220]}){verify_note}")
+            history.append(f"[{spec.kind}] -> {res.status} ({_format_history_detail(res.detail or '', screen)}){verify_note}")
 
             if res.status in {"denied", "aborted"}:
                 log.info("goal stopped because step %d returned %s", step_idx, res.status)
@@ -564,5 +605,6 @@ class AgentLoop:
             if self.step_settle_s > 0:
                 await asyncio.sleep(self.step_settle_s)
 
-        self.conversation_context.append(f"Admin: {goal} -> Reached max steps ({step_budget})")
+        self.conversation_context.append(f"Admin: {goal} -> Reached max steps ({step_budget}) on {screen.window.app_name}")
+        self.conversation_context = self.conversation_context[-10:]
         return "max_steps"

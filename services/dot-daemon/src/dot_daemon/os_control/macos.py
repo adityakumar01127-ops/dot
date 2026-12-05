@@ -183,13 +183,18 @@ def _resolve_macos_target(raw: str) -> tuple[list[str], str]:
     if key in apps:
         p = apps[key]
         return ["open", str(p)], p.stem
-    # 2. Alias -> installed bundle or -a
+    # 2. Prefix match installed apps (e.g. "keynote" -> "Keynote Creator Studio")
+    prefixed = [k for k in apps if k.startswith(key + " ")]
+    if prefixed:
+        p = apps[sorted(prefixed, key=len)[0]]
+        return ["open", str(p)], p.stem
+    # 3. Alias -> installed bundle or -a
     if key in _APP_ALIASES:
         alias = _APP_ALIASES[key]
         if alias.lower() in apps:
             return ["open", str(apps[alias.lower()])], alias
         return ["open", "-a", alias], alias
-    # 3. Fuzzy match installed desktop apps
+    # 4. Fuzzy match installed desktop apps
     close = difflib.get_close_matches(key, apps.keys(), n=1, cutoff=0.76)
     if close:
         p = apps[close[0]]
@@ -312,10 +317,12 @@ class MacOSAdapter:
         sw, sh = screen_size or self.logical_screen_size()
         out: list[UIElement] = []
 
-        def visit(el: Any, depth: int) -> None:
-            if len(out) >= max_items or depth > max_depth:
+        def visit(el: Any, depth: int, in_web_area: bool = False) -> None:
+            depth_cap = max(max_depth, 20) if in_web_area else max(max_depth, 10)
+            if len(out) >= max_items or depth > depth_cap:
                 return
             role = str(_ax_attr(AS, el, AS.kAXRoleAttribute) or "")
+            now_in_web = in_web_area or (role == "AXWebArea")
             label_raw = (
                 _ax_attr(AS, el, AS.kAXTitleAttribute)
                 or _ax_attr(AS, el, AS.kAXDescriptionAttribute)
@@ -324,7 +331,12 @@ class MacOSAdapter:
             label = str(label_raw).strip() if label_raw else ""
             val_raw = _ax_attr(AS, el, AS.kAXValueAttribute)
             val = str(val_raw).strip() if isinstance(val_raw, (str, int, float)) and str(val_raw).strip() else None
-            if role in _INTERACTIVE_ROLES and (label or role in {"AXTextField", "AXSearchField", "AXImage", "AXCell", "AXSecureTextField"}):
+            skip_web_noise = now_in_web and role == "AXStaticText"
+            if (
+                not skip_web_noise
+                and role in _INTERACTIVE_ROLES
+                and (label or role in {"AXTextField", "AXSearchField", "AXTextArea", "AXComboBox", "AXImage", "AXCell", "AXSecureTextField"})
+            ):
                 rect = _ax_rect(AS, el)
                 if rect is not None:
                     cx, cy, w, h = rect
@@ -336,12 +348,13 @@ class MacOSAdapter:
                             x=cx, y=cy, width=w, height=h,
                             value=val[:60] if val and role != "AXSecureTextField" else None,
                         ))
-            for child in (_ax_attr(AS, el, AS.kAXChildrenAttribute) or [])[:60]:
+            child_cap = 80 if now_in_web else 60
+            for child in (_ax_attr(AS, el, AS.kAXChildrenAttribute) or [])[:child_cap]:
                 if len(out) >= max_items:
                     break
-                visit(child, depth + 1)
+                visit(child, depth + 1, now_in_web)
 
-        visit(root, 0)
+        visit(root, 0, False)
         return out
 
     def _capture_screenshot_b64(self) -> tuple[Optional[str], Optional[str]]:
@@ -575,6 +588,32 @@ class MacOSAdapter:
             subprocess.run(["pbcopy"], input=draft, text=True, timeout=3, check=True)
             preview = draft.replace("\n", " ")[:160]
             return f"drafted {len(draft)} chars for {platform} & copied to clipboard: {preview}"
+        if k == "presentation.create":
+            from .presentations import create_and_open_presentation
+
+            topic = str(a.get("query") or a.get("topic") or "").strip()
+            if not topic:
+                raise ValueError("presentation.create requires topic")
+            slide_count = int(a.get("slide_count") or 4)
+            out_path, total, title = create_and_open_presentation(topic, slide_count=slide_count)
+            return f"created & opened {total}-slide PPT {title!r} at {out_path}"
+        if k == "browser.switch_tab":
+            from .browser_bridge import switch_browser_tab
+
+            query = str(a.get("tab_query") or a.get("query") or "").strip()
+            if not query:
+                raise ValueError("browser.switch_tab requires tab_query")
+            res = switch_browser_tab(self.active_window().app_name, query)
+            if res:
+                return res
+            # AX fallback across tab radio/button items in active window
+            q_low = [w for w in query.lower().split() if w not in {"tab", "open", "the", "to"}]
+            for el in self._collect_elements(max_items=60, max_depth=8):
+                lbl = el.label.lower()
+                if el.role in {"AXRadioButton", "AXTab", "AXButton"} and q_low and all(w in lbl for w in q_low):
+                    self._mouse_click(el.x, el.y, clicks=1)
+                    return f"clicked tab {el.label!r} @({el.x},{el.y})"
+            raise RuntimeError(f"No matching open browser tab found for {query!r}")
         if k == "social.compose":
             platform = str(a.get("platform", "linkedin")).strip().lower()
             txt = action.text if action.text is not None else str(a.get("text", "")).strip()
@@ -606,19 +645,42 @@ class MacOSAdapter:
         if k == "browser.dom_click":
             from .browser_bridge import perform_browser_dom_action
 
-            return perform_browser_dom_action(self.active_window().app_name, dom_id=int(a["dom_id"]), action="click")
+            try:
+                return perform_browser_dom_action(self.active_window().app_name, dom_id=int(a["dom_id"]), action="click")
+            except Exception:
+                if a.get("x") is not None and a.get("y") is not None:
+                    self._mouse_click(int(a["x"]), int(a["y"]), clicks=1)
+                    return f"click @({int(a['x'])},{int(a['y'])})"
+                raise
         if k == "browser.dom_type":
             from .browser_bridge import perform_browser_dom_action
 
             txt = action.text if action.text is not None else str(a.get("text", ""))
-            return perform_browser_dom_action(
-                self.active_window().app_name,
-                dom_id=int(a["dom_id"]),
-                action="type",
-                text=txt,
-                clear=bool(a.get("clear", False)),
-                submit=bool(a.get("submit", False)),
-            )
+            try:
+                return perform_browser_dom_action(
+                    self.active_window().app_name,
+                    dom_id=int(a["dom_id"]),
+                    action="type",
+                    text=txt,
+                    clear=bool(a.get("clear", False)),
+                    submit=bool(a.get("submit", False)),
+                )
+            except Exception:
+                if a.get("x") is not None and a.get("y") is not None:
+                    self._mouse_click(int(a["x"]), int(a["y"]), clicks=1)
+                    time.sleep(0.14)
+                    if a.get("clear"):
+                        self._key_press("a", ["cmd"])
+                        time.sleep(0.04)
+                        self._key_press("backspace")
+                        time.sleep(0.04)
+                    if txt:
+                        self._type_unicode(txt)
+                    if a.get("submit"):
+                        time.sleep(0.08)
+                        self._key_press("return")
+                    return f"typed {len(txt)} chars" + (" + Return" if a.get("submit") else "")
+                raise
         if k in {"click", "double_click", "right_click"}:
             if k == "click" and a.get("dom_id") is not None:
                 from .browser_bridge import perform_browser_dom_action

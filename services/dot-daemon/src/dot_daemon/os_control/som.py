@@ -217,5 +217,5 @@ def compute_screen_diff(
 
 
 def did_screen_change(global_mae: float, local_mae: float) -> bool:
-    """True when either the overall screen or target patch changed noticeably."""
-    return global_mae >= 1.1 or local_mae >= 2.2
+    """True when either the overall screen or target patch changed (including input focus cursor/ring)."""
+    return global_mae >= 0.75 or local_mae >= 1.0

@@ -20,13 +20,14 @@ _SCHEMA_GUIDE = (
     '{"thought": str, "status": "continue"|"done"|"ask_admin"|"cannot_complete", '
     '"hud_verb": str (2-5 words), "spoken_summary": str|null, "detail_message": str|null, '
     '"choices": [str]|null, "needs_attention": bool, "learned_preference": str|null, "completed_milestone": int|null, '
-    '"action": {"kind": "app.open"|"url.open"|"web.search"|"media.play"|"content.research_draft"|"social.compose"|"browser.play_first"|'
+    '"action": {"kind": "app.open"|"url.open"|"web.search"|"media.play"|"presentation.create"|"content.research_draft"|"social.compose"|"browser.switch_tab"|"browser.play_first"|'
     '"browser.dom_click"|"browser.dom_type"|"photos.select_first"|"photos.share"|"click"|"double_click"|"right_click"|'
     '"type.text"|"key.press"|"scroll"|"wait"|"file.search"|"file.open"|"file.reveal"|'
     '"clipboard.read"|"clipboard.write"|"system.status"|"system.control"|'
     '"system.open_settings"|"shell.exec", '
     '"app": str (for app.open, e.g. "Safari"), "url": str (for url.open), '
-    '"search_site": "youtube"|"google", "search_query": str (for web.search, media.play, or content.research_draft), '
+    '"search_site": "youtube"|"google", "search_query": str (for web.search, media.play, presentation.create, or content.research_draft), '
+    '"slide_count": int (for presentation.create, 2..10, default 4), "tab_query": str (for browser.switch_tab), '
     '"sort_recent": bool (for media.play: true for recent/latest/new video), '
     '"target_platform": "linkedin"|"x"|"email" (for content.research_draft or social.compose), '
     '"element_id": int, "x_norm": int (0..1000), "y_norm": int (0..1000), '
@@ -156,7 +157,7 @@ class DiscoveredEndpoint:
 
 def classify_provider_error(exc: Exception) -> tuple[str, float]:
     """Map an SDK or HTTP exception into (category, cooldown_seconds)."""
-    msg = str(exc).lower()
+    msg = f"{type(exc).__name__} {exc}".lower()
     if any(k in msg for k in ("429", "too_many_requests", "resource_exhausted", "rate limit", "quota", "insufficient_quota")):
         return "quota", 600.0
     if any(k in msg for k in ("401", "403", "unauthorized", "invalid_api_key", "api key not valid", "permission_denied")):
@@ -197,11 +198,19 @@ def _normalize_step_plan_dict(data: Any) -> Any:
                 if action.get(alias):
                     action["app"] = action[alias]
                     break
-        elif kind in {"web.search", "media.play", "content.research_draft", "social.compose"}:
+        elif kind in {"web.search", "media.play", "content.research_draft", "social.compose", "presentation.create"}:
             if not action.get("search_query"):
                 for alias in ("query", "q", "term", "title", "video", "song", "topic"):
                     if action.get(alias):
                         action["search_query"] = action[alias]
+                        break
+            if kind == "presentation.create" and action.get("slide_count") is None:
+                for alias in ("slides", "pages", "num_slides", "count"):
+                    if action.get(alias) is not None:
+                        try:
+                            action["slide_count"] = int(action[alias])
+                        except Exception:
+                            pass
                         break
             if not action.get("search_site") and action.get("site"):
                 action["search_site"] = action["site"]
@@ -212,6 +221,11 @@ def _normalize_step_plan_dict(data: Any) -> Any:
                     if action.get(alias) is not None:
                         action["sort_recent"] = bool(action[alias])
                         break
+        elif kind == "browser.switch_tab" and not action.get("tab_query"):
+            for alias in ("tab", "query", "title", "name", "target_label"):
+                if action.get(alias):
+                    action["tab_query"] = action[alias]
+                    break
         elif kind == "file.search" and not action.get("file_query"):
             for alias in ("query", "filename", "name"):
                 if action.get(alias):

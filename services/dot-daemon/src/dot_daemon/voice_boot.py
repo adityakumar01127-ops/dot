@@ -82,7 +82,7 @@ async def start_voice(rt: DotRuntime) -> asyncio.Task:
     prob, stt = await asyncio.to_thread(lambda: (SileroProbability(), make_stt(engine, model)))
     log.info("VAD + STT (%s/%s) ready; opening microphone", getattr(stt, "name", engine), model)
 
-    vad_gate = VadGate(start_threshold=0.45, end_threshold=0.28, hangover_ms=650, min_speech_ms=80)
+    vad_gate = VadGate(start_threshold=0.45, end_threshold=0.28, hangover_ms=850, min_speech_ms=80)
     mic = MicSource()
 
     holder: dict[str, VoicePipeline] = {}

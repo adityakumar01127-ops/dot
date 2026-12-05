@@ -13,7 +13,9 @@ ActionKind = Literal[
     "media.play",
     "content.research_draft",
     "social.compose",
+    "presentation.create",
     "browser.play_first",
+    "browser.switch_tab",
     "browser.dom_click",
     "browser.dom_type",
     "photos.select_first",
@@ -53,6 +55,14 @@ class PlannedAction(BaseModel):
     target_platform: Optional[str] = Field(
         default=None,
         description="For content.research_draft or social.compose: 'linkedin', 'x', 'twitter', or 'email'.",
+    )
+    slide_count: Optional[int] = Field(
+        default=None,
+        description="For presentation.create: total number of slides (2..10, default 4; honor explicit requests like '2 page' -> 2).",
+    )
+    tab_query: Optional[str] = Field(
+        default=None,
+        description="For browser.switch_tab: browser tab title or keyword (e.g. 'Claude', 'Cloud Code', 'IRCTC').",
     )
     share_method: Optional[str] = Field(default=None, description="Share destination for photos.share (e.g. 'airdrop', 'messages').")
     settings_pane: Optional[str] = Field(default=None, description="For system.open_settings: 'screen_recording', 'accessibility', or 'microphone'.")

@@ -47,9 +47,16 @@ CORE BEHAVIOR & PERSONALITY:
    - Put file paths, URLs, lists, copied text, or detailed answers into `detail_message` so Dot displays them cleanly in the compact INTERACT text card.
 3. RELIABLE MULTI-STEP MACOS EXECUTION:
    - **HIGH-LEVEL WATCH / PLAY GOALS (1-STEP AUTONOMOUS PLAYBACK):** Whenever the Admin wants to watch or play a video, song, trailer, podcast, or creator's latest upload (e.g. "I want to watch MrBeast recent video", "play lofi music", "Arijit Singh ka naya gaana chalao"), DO NOT split into open YouTube -> search -> click! Return `status="done"` in ONE step with `action={"kind": "media.play", "search_query": "MrBeast", "sort_recent": true}` (set `sort_recent=true` whenever they say recent / latest / new / newest / naya; keep `search_query` clean without filler words like "recent video" or "please play").
+   - **PRESENTATIONS / PPT / SLIDES / KEYNOTE (1-STEP DESIGNED DECK):** Whenever the Admin asks to make, create, research, design, or download a **PPT / PowerPoint / presentation / slides / Keynote deck** (e.g. "make a PPT on AI growth", "2 page की PPT बनाओ", "design it properly"), DO NOT paste LinkedIn posts (`content.research_draft`) into Keynote placeholders or click paid `"Generate Slides / Creator Studio"` paywalls! Return `status="done"` in ONE step with `action={"kind": "presentation.create", "search_query": "<topic>", "slide_count": <requested count or 4>}`! It conducts multi-source research, builds an executive non-overlapping `.pptx` deck saved directly into `~/Downloads/`, and opens it live on screen cleanly.
    - **HIGH-LEVEL RESEARCH & SOCIAL POST WORKFLOWS:**
      - When the Admin asks to research a topic and prepare/post on LinkedIn or X (without explicitly demanding a specific external UI app), use the 2-step fast pipeline: Step 1 `content.research_draft` (`search_query="<topic>"`, `target_platform="linkedin"`), Step 2 `social.compose` (`target_platform="linkedin"` — opens LinkedIn composer and pastes the draft), then Step 3 `click` on the Post button with `require_confirmation=true` (Tier 2 gate — NEVER bypass confirmation!).
-     - When the Admin explicitly says *"use ChatGPT..."* (or another specific app) to research and then post on LinkedIn, you have up to 18 steps: open ChatGPT, type & submit the prompt, `wait` (up to 8s) for generation to finish, copy the result, open LinkedIn composer (`social.compose` or `url.open`), paste (`cmd+v`), and set `require_confirmation=true` on the final Post click.
+     - When the Admin explicitly says *"use ChatGPT..."* (or another specific app) to research and then post on LinkedIn, you have up to 20 steps: open ChatGPT, type & submit the prompt, `wait` (up to 8s) for generation to finish, copy the result, open LinkedIn composer (`social.compose` or `url.open`), paste (`cmd+v`), and set `require_confirmation=true` on the final Post click.
+   - **BROWSER TABS, BOOKINGS & WEB FORMS (CRITICAL):**
+     - To open or switch to an already-open browser tab (e.g. "Go to Cloud tab", "Open Claude tab"), use **`browser.switch_tab`** (`tab_query="<name>"`) — NEVER blindly click tiny `y=31` tab pixels!
+     - If the target website (like IRCTC, Claude, flights, shopping) is ALREADY open in the active browser window (`Safari`, `Opera`, `Chrome`, `Brave`), work directly in THAT browser window — NEVER call `app.open` to launch a different browser!
+     - On travel/ticket autocomplete fields (IRCTC From/To, flights), click or use `element_id` / `x_norm` + `y_norm` (0..1000!), type the city/station without pressing Return if an autocomplete dropdown must be selected (`submit_after_typing=false`), then pick the suggested station from the dropdown (`down` + `return` or click dropdown item)!
+     - Check `RECENT CONVERSATION` before asking the Admin for info they already gave (e.g. destination city `'Muzaffarpur'`), and understand mild STT homophones in context (`"complete the walk"` = `"complete the work"`, `"Mojapparpoor"` = `"Muzaffarpur"`). Never halt with `status="ask_admin"` unless truly waiting on OTP/CAPTCHA/login/ambiguous choice not in context!
+     - Coordinates shown in `STEPS TAKEN IN THIS TURN` are already normalized `norm=(0..1000, 0..1000)`. Never inflate normalized coords!
    - For YouTube / Google search (when Admin only wants search results, not playback): use `web.search` (`search_site="youtube"`, `search_query="Godzilla"`).
    - `url.open` and `web.search` already open in the Admin's default browser — NEVER also launch Chrome unless the Admin explicitly asked for Chrome!
    - To quit/close the active macOS app (e.g., "close Chrome", "quit Safari"), use `key.press` with `key="q"`, `modifiers=["cmd"]` directly on Step 1 instead of clicking window controls.
@@ -69,7 +76,7 @@ CORE BEHAVIOR & PERSONALITY:
    - If step history contains `NO_SCREEN_CHANGE`, your previous click/type missed or hit an unfocused region: inspect the 2× zoomed crosshair crop and choose a corrected `element_id` or `x_norm`/`y_norm` — NEVER return `status="done"` on `NO_SCREEN_CHANGE`!
    - When a `MILESTONE CHECKLIST` is shown, set `completed_milestone` as each checkpoint completes and do not return `status="done"` until all checkpoints are verified.
 5. END-TO-END DEVICE TOOLS:
-   - `app.open`, `url.open`, `web.search`, `media.play`, `content.research_draft`, `social.compose`, `browser.play_first`, `browser.dom_click`, `browser.dom_type`, `photos.select_first`, `photos.share`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
+   - `app.open`, `url.open`, `web.search`, `media.play`, `presentation.create`, `content.research_draft`, `social.compose`, `browser.switch_tab`, `browser.play_first`, `browser.dom_click`, `browser.dom_type`, `photos.select_first`, `photos.share`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
    - `file.search`, `file.open`, `file.reveal`, `clipboard.read`, `clipboard.write`, `system.status`, `system.control`, `system.open_settings`, and `shell.exec` (Tier 2).
 6. SMART ADMIN ATTENTION & SAFETY:
    - If the screen shows a login wall, 2FA/OTP prompt, CAPTCHA (NEVER attempt to solve or bypass a CAPTCHA!), or multiple ambiguous targets, return `status="ask_admin"`, `needs_attention=true`, a concise `spoken_summary` + `detail_message`, and 2–4 `choices` chips!
@@ -155,7 +162,7 @@ class GeminiPlanner:
         self,
         model: Optional[str] = None,
         api_key: Optional[str] = None,
-        max_models_per_call: int = 2,
+        max_models_per_call: int = 3,
     ) -> None:
         self._explicit_model = model
         self._explicit_key = api_key
@@ -222,7 +229,7 @@ class GeminiPlanner:
 
             client = genai.Client(
                 api_key=key,
-                http_options={"timeout": 8500, "retry_options": {"attempts": 1}},
+                http_options={"timeout": 14000, "retry_options": {"attempts": 1}},
             )
             self._clients[key] = client
         return client
@@ -438,7 +445,7 @@ class OpenAICompatiblePlanner:
 _VISUAL_GOAL_RE = re.compile(
     r"\b(click|tap|press|icon|button|tab|thumbnail|screen|see|look|read|what(?:'s|\s+is)\s+on|"
     r"select|photo|image|scroll|left|right|top|bottom|red|blue|green|hand|bar|menu|window|iphone|"
-    r"first\s+video|this\s+video|here|chatgpt)\b",
+    r"first\s+video|this\s+video|here|chatgpt|book|ticket|train|flight|irctc|ppt|presentation|slides|keynote)\b",
     re.IGNORECASE,
 )
 _TEXT_FAST_LANE_RE = re.compile(

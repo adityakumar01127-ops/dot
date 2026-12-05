@@ -86,6 +86,14 @@ class WindowsAdapter:  # pragma: no cover - exercised only on Windows
             draft = synthesize_platform_draft(topic, platform=platform, snippets=fetch_recent_topic_snippets(topic))
             subprocess.run(["clip"], input=draft, text=True, timeout=3, check=False)
             return f"drafted {len(draft)} chars for {platform} & copied to clipboard"
+        if k == "presentation.create":
+            from .presentations import create_and_open_presentation
+
+            topic = str(a.get("query") or a.get("topic") or "").strip()
+            if not topic:
+                raise ValueError("presentation.create requires topic")
+            out_path, total, title = create_and_open_presentation(topic, slide_count=int(a.get("slide_count") or 4))
+            return f"created & opened {total}-slide PPT {title!r} at {out_path}"
         if k == "social.compose":
             platform = str(a.get("platform", "linkedin")).strip().lower()
             url = "https://x.com/compose/post" if platform in {"x", "twitter"} else "https://www.linkedin.com/feed/?shareActive=true"

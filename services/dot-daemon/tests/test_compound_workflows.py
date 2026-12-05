@@ -34,8 +34,8 @@ def test_estimate_step_budget_scales_for_compound_workflows():
     assert estimate_step_budget("open Safari", base_max=2) == 2
     assert estimate_step_budget(
         "use chatgpt and do research on ai topic in recent time and then copy paste it on linkedin and post it"
-    ) == 18
-    assert estimate_step_budget("open Notion and Slack to sync notes") == 18
+    ) == 20
+    assert estimate_step_budget("open Notion and Slack to sync notes") == 20
 
 
 def test_compound_workflow_tiers_and_alias_normalization():

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import subprocess
 import sys
 import uuid
@@ -254,6 +255,75 @@ def extract_browser_dom_elements(app_name: Optional[str], start_id: int = 1) -> 
         if js_out and js_out.startswith("["):
             return parse_dom_nodes(js_out, start_id=start_id)
     return []
+
+
+def switch_browser_tab(app_name: Optional[str], tab_query: str) -> Optional[str]:
+    """Activate an open browser tab whose title or URL matches `tab_query` (macOS AppleScript)."""
+    if sys.platform != "darwin":
+        return None
+    q_words = [w for w in re.split(r"[^a-z0-9]+", tab_query.lower()) if len(w) >= 2 and w not in {"tab", "page", "open", "go", "to"}]
+    if not q_words:
+        return None
+
+    candidates: list[str] = []
+    if app_name:
+        low = app_name.strip().lower()
+        for k, v in SUPPORTED_MACOS_BROWSERS.items():
+            if k in low and v not in candidates:
+                candidates.append(v)
+    for fallback_app in ("Opera", "Google Chrome", "Safari", "Brave Browser", "Arc"):
+        if fallback_app not in candidates:
+            candidates.append(fallback_app)
+
+    # Probe frontmost matching browser first (or running browsers)
+    q_json = json.dumps(q_words)
+    for b_app in candidates:
+        if b_app == "Safari":
+            script = (
+                f'if application "Safari" is running then\n'
+                f'  tell application "Safari"\n'
+                f'    repeat with w in windows\n'
+                f'      repeat with i from 1 to (count of tabs of w)\n'
+                f'        set t to tab i of w\n'
+                f'        set hay to ((name of t as text) & " " & (URL of t as text))\n'
+                f'        if {" and ".join(f"(hay contains {json.dumps(w)})" for w in q_words)} then\n'
+                f'          set current tab of w to t\n'
+                f'          set index of w to 1\n'
+                f'          activate\n'
+                f'          return "switched to Safari tab: " & (name of t as text)\n'
+                f'        end if\n'
+                f'      end repeat\n'
+                f'    end repeat\n'
+                f'  end tell\n'
+                f'end if'
+            )
+        else:
+            script = (
+                f'if application "{b_app}" is running then\n'
+                f'  tell application "{b_app}"\n'
+                f'    repeat with w in windows\n'
+                f'      repeat with i from 1 to (count of tabs of w)\n'
+                f'        set t to tab i of w\n'
+                f'        set hay to ((title of t as text) & " " & (URL of t as text))\n'
+                f'        if {" and ".join(f"(hay contains {json.dumps(w)})" for w in q_words)} then\n'
+                f'          set active tab index of w to i\n'
+                f'          set index of w to 1\n'
+                f'          activate\n'
+                f'          return "switched to {b_app} tab: " & (title of t as text)\n'
+                f'        end if\n'
+                f'      end repeat\n'
+                f'    end repeat\n'
+                f'  end tell\n'
+                f'end if'
+            )
+        try:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=2.5, check=False)
+            if r.returncode == 0 and r.stdout.strip():
+                _ = q_json
+                return r.stdout.strip()[:120]
+        except Exception:
+            continue
+    return None
 
 
 def perform_browser_dom_action(
