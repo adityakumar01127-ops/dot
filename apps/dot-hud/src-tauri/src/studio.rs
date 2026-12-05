@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const TRACKED_KEYS: [&str; 4] = [
     "GROQ_API_KEY",
@@ -87,12 +87,27 @@ fn find_uv_binary() -> Option<String> {
     None
 }
 
+/// Verify that an actual Dot daemon (not an unrelated service) is healthy on 127.0.0.1:8765.
 pub fn is_daemon_port_open() -> bool {
-    TcpStream::connect_timeout(
+    let Ok(mut stream) = TcpStream::connect_timeout(
         &"127.0.0.1:8765".parse().unwrap(),
         Duration::from_millis(250),
-    )
-    .is_ok()
+    ) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let req = b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:8765\r\nConnection: close\r\n\r\n";
+    if stream.write_all(req).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 512];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    if n == 0 {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&buf[..n]);
+    text.contains("200 OK") && text.contains("\"ok\":true")
 }
 
 pub fn mask_secret(val: &str) -> String {
@@ -159,20 +174,34 @@ pub fn merge_env_content(existing: &str, updates: &HashMap<String, String>) -> S
 }
 
 pub fn open_studio_window(app: &AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+
     if let Some(win) = app.get_webview_window("studio") {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
         return Ok(());
     }
-    WebviewWindowBuilder::new(app, "studio", WebviewUrl::App("studio.html".into()))
+    let win = WebviewWindowBuilder::new(app, "studio", WebviewUrl::App("studio.html".into()))
         .title("Dot Studio — Setup & Control Center")
         .inner_size(880.0, 620.0)
         .min_inner_size(720.0, 520.0)
         .resizable(true)
+        .focused(true)
         .center()
         .build()
         .map_err(|e| e.to_string())?;
+    let _ = win.show();
+    let _ = win.set_focus();
+
+    let app_for_close = app.clone();
+    win.on_window_event(move |ev| {
+        if matches!(ev, WindowEvent::Destroyed) {
+            #[cfg(target_os = "macos")]
+            let _ = app_for_close.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        }
+    });
     Ok(())
 }
 
@@ -380,8 +409,8 @@ pub fn studio_open_permission(pane: String) -> Result<(), String> {
     }
 }
 
-pub fn should_auto_open_studio(root: &Path) -> bool {
-    !is_daemon_port_open() && !root.join(".env").exists()
+pub fn should_auto_open_studio(_root: &Path) -> bool {
+    !is_daemon_port_open()
 }
 
 #[cfg(test)]
