@@ -606,6 +606,63 @@ class MacOSAdapter:
             slide_count = int(a.get("slide_count") or 4)
             out_path, total, title = create_and_open_presentation(topic, slide_count=slide_count)
             return f"created & opened {total}-slide PPT {title!r} at {out_path}"
+        if k == "document.create_docx":
+            from .documents import create_and_open_docx
+
+            topic = str(a.get("query") or a.get("topic") or "").strip()
+            if not topic:
+                raise ValueError("document.create_docx requires topic")
+            out_path, title = create_and_open_docx(topic)
+            return f"created & opened Word report {title!r} at {out_path}"
+        if k == "spreadsheet.create_xlsx":
+            from .documents import create_and_open_xlsx
+
+            topic = str(a.get("query") or a.get("topic") or "").strip()
+            if not topic:
+                raise ValueError("spreadsheet.create_xlsx requires topic")
+            out_path, nrows, title = create_and_open_xlsx(topic)
+            return f"created & opened Excel sheet {title!r} ({nrows} rows) at {out_path}"
+        if k == "pdf.extract_text":
+            from .documents import extract_pdf_document
+
+            target = str(a.get("path") or a.get("query") or "").strip()
+            info = extract_pdf_document(target)
+            return f"extracted {info['pages']} pages from {info['name']}: {info['preview']}"
+        if k == "web.deep_research":
+            from .web_engine import parallel_web_research
+
+            res = parallel_web_research(str(a.get("query") or ""))
+            return f"researched {res['query']!r} ({res['pages_read']} pages, {res['news_count']} news, {res['tables_found']} tables saved to Blackboard): {res['compiled_text'][:260]}"
+        if k == "web.extract_page":
+            from .web_engine import extract_url_content
+
+            res = extract_url_content(str(a.get("url") or ""))
+            return f"extracted {res['title']!r} ({len(res['tables'])} tables): {res['text'][:260]}"
+        if k == "calendar.create_event":
+            from .macos_bridges import create_calendar_event
+
+            return create_calendar_event(
+                str(a.get("title") or a.get("query") or ""),
+                start_iso=a.get("start_iso"),
+                duration_minutes=int(a.get("duration_minutes") or 60),
+                notes=str(action.text or a.get("notes") or ""),
+            )
+        if k == "reminder.create":
+            from .macos_bridges import create_reminder
+
+            return create_reminder(str(a.get("title") or a.get("query") or ""), notes=str(action.text or a.get("notes") or ""))
+        if k == "notes.create":
+            from .macos_bridges import create_apple_note
+
+            return create_apple_note(str(a.get("title") or a.get("query") or "Dot Note"), str(action.text or a.get("body") or ""))
+        if k == "contacts.search":
+            from .macos_bridges import search_contacts
+
+            return search_contacts(str(a.get("query") or ""))
+        if k == "shortcuts.run":
+            from .macos_bridges import run_macos_shortcut
+
+            return run_macos_shortcut(str(a.get("name") or a.get("query") or ""), input_text=action.text)
         if k == "browser.switch_tab":
             from .browser_bridge import switch_browser_tab
 

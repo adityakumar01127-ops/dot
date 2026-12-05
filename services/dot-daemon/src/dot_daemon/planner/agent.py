@@ -8,6 +8,7 @@ import re
 from typing import Optional
 
 from ..audio.earcons import play_earcon
+from ..blackboard import GLOBAL_BLACKBOARD, BlackboardStore
 from ..modality import choose_modality
 from ..os_control.base import ScreenState, UIElement
 from ..os_control.som import compute_screen_diff, did_screen_change
@@ -36,7 +37,16 @@ _KNOWN_APPS_RE = re.compile(
     r"\b(chatgpt|claude|gemini|linkedin|youtube|safari|chrome|opera|slack|whatsapp|gmail|mail|notes|notion|figma|vscode|terminal|keynote)\b",
     re.IGNORECASE,
 )
-_ONE_SHOT_COMPLETE_KINDS = frozenset({"media.play", "presentation.create"})
+_ONE_SHOT_COMPLETE_KINDS = frozenset({
+    "media.play",
+    "presentation.create",
+    "document.create_docx",
+    "spreadsheet.create_xlsx",
+    "calendar.create_event",
+    "reminder.create",
+    "notes.create",
+    "shortcuts.run",
+})
 _PIXEL_AT_RE = re.compile(r"@\(\s*(\d+)\s*,\s*(\d+)\s*\)")
 
 
@@ -110,6 +120,37 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
         args["query"] = (planned.search_query or planned.text or planned.target_label or "").strip()
         if planned.slide_count is not None:
             args["slide_count"] = max(2, min(int(planned.slide_count), 10))
+    elif k == "document.create_docx":
+        args["query"] = (planned.search_query or planned.text or planned.target_label or "").strip()
+    elif k == "spreadsheet.create_xlsx":
+        args["query"] = (planned.search_query or planned.text or planned.target_label or "").strip()
+    elif k == "pdf.extract_text":
+        args["path"] = (planned.file_path or "").strip()
+        args["query"] = (planned.file_query or planned.search_query or planned.text or planned.target_label or "").strip()
+    elif k == "web.deep_research":
+        args["query"] = (planned.search_query or planned.text or planned.target_label or "").strip()
+    elif k == "web.extract_page":
+        args["url"] = (planned.url or planned.text or "").strip()
+    elif k == "calendar.create_event":
+        args["title"] = (planned.target_label or planned.search_query or planned.text or "").strip()
+        if planned.event_start_iso:
+            args["start_iso"] = planned.event_start_iso.strip()
+        if planned.duration_minutes is not None:
+            args["duration_minutes"] = int(planned.duration_minutes)
+        if planned.text and planned.target_label:
+            args["notes"] = planned.text
+    elif k == "reminder.create":
+        args["title"] = (planned.target_label or planned.search_query or planned.text or "").strip()
+        if planned.text and planned.target_label:
+            args["notes"] = planned.text
+    elif k == "notes.create":
+        args["title"] = (planned.target_label or planned.search_query or "Dot Note").strip()
+        if planned.text:
+            args["body"] = planned.text
+    elif k == "contacts.search":
+        args["query"] = (planned.search_query or planned.text or planned.target_label or "").strip()
+    elif k == "shortcuts.run":
+        args["name"] = (planned.shortcut_name or planned.app or planned.target_label or planned.search_query or "").strip()
     elif k == "browser.switch_tab":
         args["tab_query"] = (planned.tab_query or planned.search_query or planned.text or planned.target_label or "").strip()
     elif k == "social.compose":
@@ -207,6 +248,7 @@ async def _call_planner(
     conversation_context: list[str],
     admin_profile: str,
     milestones_text: str = "",
+    blackboard_text: str = "",
 ) -> StepPlan:
     sig = inspect.signature(planner.plan_step)
     kwargs: dict[str, str] = {}
@@ -214,6 +256,8 @@ async def _call_planner(
         kwargs["admin_profile"] = admin_profile
     if "milestones_text" in sig.parameters:
         kwargs["milestones_text"] = milestones_text
+    if "blackboard_text" in sig.parameters:
+        kwargs["blackboard_text"] = blackboard_text
     return await planner.plan_step(goal, screen, history, conversation_context, **kwargs)  # type: ignore[call-arg]
 
 
@@ -235,6 +279,8 @@ class AgentLoop:
         planner: PlannerProvider,
         memory: Optional[AdminBehaviorStore] = None,
         playbooks: Optional[PlaybookStore] = None,
+        blackboard: Optional[BlackboardStore] = None,
+        headless: bool = False,
         max_steps: int = MAX_STEPS,
         step_settle_s: float = 0.30,
         done_hold_s: float = 0.45,
@@ -248,10 +294,18 @@ class AgentLoop:
             self.playbooks = PlaybookStore(memory.vault)
         else:
             self.playbooks = None
+        self.blackboard: BlackboardStore = blackboard if blackboard is not None else GLOBAL_BLACKBOARD
+        self.headless = headless
         self.max_steps = max_steps
         self.step_settle_s = step_settle_s
         self.done_hold_s = done_hold_s
         self.conversation_context: list[str] = []
+
+    async def _safe_set_acting(self, label: str) -> None:
+        """Update HUD pill unless a foreground CONFIRM or INTERACT card is open during a headless job."""
+        if self.headless and self.rt.hud.state in {"CONFIRM", "INTERACT"}:
+            return
+        await self.rt.set_state("ACTING", label=label[:48])
 
     def _earcons_enabled(self) -> bool:
         vault = getattr(self.rt, "_vault", None) or (self.memory.vault if self.memory else None)
@@ -288,7 +342,7 @@ class AgentLoop:
             )
             opened_card = True
         else:
-            await self.rt.set_state("ACTING", label=(plan.hud_verb or "Done")[:48])
+            await self._safe_set_acting(plan.hud_verb or "Done")
 
         if modality in {"voice", "both"} and self.rt.tts is not None and plan.spoken_summary:
             await self.rt.tts.speak(plan.spoken_summary)
@@ -331,10 +385,10 @@ class AgentLoop:
         repeat_count = 0
         profile_txt = self.memory.prompt_profile_summary() if self.memory else ""
         step_budget = estimate_step_budget(goal, self.max_steps)
-        await self.rt.set_state("ACTING", label="Watching screen…")
+        await self._safe_set_acting("Working in background…" if self.headless else "Watching screen…")
 
         for step_idx in range(1, step_budget + 1):
-            screen = await asyncio.to_thread(self.rt.router.adapter.observe_screen, True)
+            screen = await asyncio.to_thread(self.rt.router.adapter.observe_screen, not self.headless)
             curr_raw = screen.raw_screenshot_jpeg_b64 or screen.screenshot_jpeg_b64
 
             # Post-action perceptual pixel-diff verification (compares clean un-annotated screenshots)
@@ -384,6 +438,7 @@ class AgentLoop:
                         last_action_noop = False
 
             milestones_txt = tracker.format_checklist() if tracker.is_multi_milestone else ""
+            bb_txt = self.blackboard.prompt_digest() if self.blackboard else ""
             try:
                 plan: StepPlan = await _call_planner(
                     self.planner,
@@ -393,6 +448,7 @@ class AgentLoop:
                     self.conversation_context,
                     profile_txt,
                     milestones_text=milestones_txt,
+                    blackboard_text=bb_txt,
                 )
             except PlannerConfigError as e:
                 log.warning("planner not configured: %s", e)

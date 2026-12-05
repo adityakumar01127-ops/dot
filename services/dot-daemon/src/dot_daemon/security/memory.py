@@ -58,6 +58,9 @@ class AdminBehaviorStore:
         if d.preferred_apps:
             pairs = ", ".join(f"{k} -> {v}" for k, v in list(d.preferred_apps.items())[:10])
             lines.append(f"- Admin preferred desktop apps: {pairs}")
+        if d.personal_facts:
+            facts = "; ".join(f"{k}={v}" for k, v in list(d.personal_facts.items())[:15])
+            lines.append(f"- Admin saved personal facts & defaults: {facts}")
         if d.notes:
             for n in d.notes[-5:]:
                 lines.append(f"- Habit/Preference: {n}")

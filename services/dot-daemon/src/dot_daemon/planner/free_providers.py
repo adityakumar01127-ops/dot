@@ -20,14 +20,17 @@ _SCHEMA_GUIDE = (
     '{"thought": str, "status": "continue"|"done"|"ask_admin"|"cannot_complete", '
     '"hud_verb": str (2-5 words), "spoken_summary": str|null, "detail_message": str|null, '
     '"choices": [str]|null, "needs_attention": bool, "learned_preference": str|null, "completed_milestone": int|null, '
-    '"action": {"kind": "app.open"|"url.open"|"web.search"|"media.play"|"presentation.create"|"content.research_draft"|"social.compose"|"browser.switch_tab"|"browser.play_first"|'
+    '"action": {"kind": "app.open"|"url.open"|"web.search"|"web.deep_research"|"web.extract_page"|"media.play"|"presentation.create"|'
+    '"document.create_docx"|"spreadsheet.create_xlsx"|"pdf.extract_text"|"calendar.create_event"|"reminder.create"|"notes.create"|'
+    '"contacts.search"|"shortcuts.run"|"content.research_draft"|"social.compose"|"browser.switch_tab"|"browser.play_first"|'
     '"browser.dom_click"|"browser.dom_type"|"photos.select_first"|"photos.share"|"click"|"double_click"|"right_click"|'
     '"type.text"|"key.press"|"scroll"|"wait"|"file.search"|"file.open"|"file.reveal"|'
     '"clipboard.read"|"clipboard.write"|"system.status"|"system.control"|'
     '"system.open_settings"|"shell.exec", '
-    '"app": str (for app.open, e.g. "Safari"), "url": str (for url.open), '
-    '"search_site": "youtube"|"google", "search_query": str (for web.search, media.play, presentation.create, or content.research_draft), '
+    '"app": str (for app.open, e.g. "Safari"), "url": str (for url.open or web.extract_page), '
+    '"search_site": "youtube"|"google", "search_query": str (for web.search, web.deep_research, media.play, presentation.create, document.create_docx, spreadsheet.create_xlsx, contacts.search, or content.research_draft), '
     '"slide_count": int (for presentation.create, 2..10, default 4), "tab_query": str (for browser.switch_tab), '
+    '"event_start_iso": str, "duration_minutes": int, "shortcut_name": str, '
     '"sort_recent": bool (for media.play: true for recent/latest/new video), '
     '"target_platform": "linkedin"|"x"|"email" (for content.research_draft or social.compose), '
     '"element_id": int, "x_norm": int (0..1000), "y_norm": int (0..1000), '
@@ -198,9 +201,9 @@ def _normalize_step_plan_dict(data: Any) -> Any:
                 if action.get(alias):
                     action["app"] = action[alias]
                     break
-        elif kind in {"web.search", "media.play", "content.research_draft", "social.compose", "presentation.create"}:
+        elif kind in {"web.search", "web.deep_research", "media.play", "content.research_draft", "social.compose", "presentation.create", "document.create_docx", "spreadsheet.create_xlsx", "contacts.search"}:
             if not action.get("search_query"):
-                for alias in ("query", "q", "term", "title", "video", "song", "topic"):
+                for alias in ("query", "q", "term", "title", "video", "song", "topic", "name"):
                     if action.get(alias):
                         action["search_query"] = action[alias]
                         break
@@ -231,10 +234,24 @@ def _normalize_step_plan_dict(data: Any) -> Any:
                 if action.get(alias):
                     action["file_query"] = action[alias]
                     break
-        elif kind in {"file.open", "file.reveal"} and not action.get("file_path"):
-            for alias in ("path", "filepath"):
+        elif kind in {"file.open", "file.reveal", "pdf.extract_text"} and not action.get("file_path"):
+            for alias in ("path", "filepath", "file"):
                 if action.get(alias):
                     action["file_path"] = action[alias]
+                    break
+            if kind == "pdf.extract_text" and not action.get("file_query") and action.get("query"):
+                action["file_query"] = action["query"]
+        elif kind in {"calendar.create_event", "reminder.create", "notes.create"}:
+            if not action.get("target_label") and action.get("title"):
+                action["target_label"] = action["title"]
+            if not action.get("text") and (action.get("body") or action.get("notes")):
+                action["text"] = action.get("body") or action.get("notes")
+            if not action.get("event_start_iso") and action.get("start_iso"):
+                action["event_start_iso"] = action["start_iso"]
+        elif kind == "shortcuts.run" and not action.get("shortcut_name"):
+            for alias in ("name", "shortcut", "query"):
+                if action.get(alias):
+                    action["shortcut_name"] = action[alias]
                     break
         elif kind == "system.control":
             if not action.get("system_command") and action.get("command"):

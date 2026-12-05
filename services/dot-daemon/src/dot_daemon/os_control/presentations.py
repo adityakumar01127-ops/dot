@@ -425,6 +425,17 @@ def create_and_open_presentation(
         out_path = downloads / f"{slug}-{stamp}.pptx"
 
     build_pptx_deck(outline, out_path)
+    try:
+        from ..blackboard import GLOBAL_BLACKBOARD
+
+        GLOBAL_BLACKBOARD.put(
+            kind="file",
+            title=f"Presentation: {outline.get('title') or clean_topic}",
+            content=str(outline.get("cover_takeaway") or clean_topic),
+            metadata={"path": str(out_path), "format": "pptx", "slides": 1 + len(outline.get("slides") or [])},
+        )
+    except Exception:
+        pass
 
     if open_file and not os.environ.get("PYTEST_CURRENT_TEST"):
         try:

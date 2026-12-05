@@ -14,8 +14,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from . import __version__
+from .blackboard import GLOBAL_BLACKBOARD, BlackboardStore
 from .os_control.browser_bridge import BROWSER_HUB
 from .runtime import DotRuntime
+from .scheduler import ExecutionMode, TaskRecord, TaskScheduler
 from .security.playbooks import PlaybookStore
 from .trace import TRACE_PATH
 
@@ -34,6 +36,15 @@ class EnrollCaptureRequest(BaseModel):
 
 class PreferencesUpdateRequest(BaseModel):
     earcons_enabled: bool = True
+
+
+class TaskSubmitRequest(BaseModel):
+    goal: str
+    mode: Optional[ExecutionMode] = None
+
+
+class ProfileUpdateRequest(BaseModel):
+    facts: dict[str, str]
 
 
 def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug: bool = False) -> FastAPI:
@@ -80,6 +91,47 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             rt._auth_gate = g  # type: ignore[attr-defined]
         return g
 
+    def _get_blackboard() -> BlackboardStore:
+        bb = getattr(rt, "_blackboard", None)
+        return bb if isinstance(bb, BlackboardStore) else GLOBAL_BLACKBOARD
+
+    def _get_scheduler() -> TaskScheduler:
+        sched = getattr(rt, "_scheduler", None)
+        if isinstance(sched, TaskScheduler):
+            return sched
+
+        async def _standalone_runner(goal: str, input_source: str, rec: TaskRecord) -> str:
+            from .planner.agent import AgentLoop
+            from .planner.providers import make_planner
+            from .security.memory import AdminBehaviorStore
+
+            mem = None
+            pb = None
+            try:
+                v = _get_vault()
+                mem = AdminBehaviorStore(v)
+                pb = PlaybookStore(v)
+            except Exception:
+                pass
+            loop = AgentLoop(
+                rt,
+                make_planner(),
+                memory=mem,
+                playbooks=pb,
+                blackboard=_get_blackboard(),
+                headless=(rec.mode == "headless"),
+                step_settle_s=0.05 if rec.mode == "headless" else 0.25,
+                done_hold_s=0.05 if rec.mode == "headless" else 0.35,
+            )
+            out = await loop.run_goal(goal, input_source=input_source)
+            rec.detail = out
+            return out
+
+        sched = TaskScheduler(_standalone_runner)
+        rt._scheduler = sched  # type: ignore[attr-defined]
+        rt.on_interrupt = lambda reason: sched.cancel_all(reason)
+        return sched
+
     @app.get("/health")
     @app.get("/healthz")
     async def healthz() -> dict:
@@ -100,6 +152,7 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
         admins: list[dict[str, Any]] = []
         earcons_enabled = True
         playbook_count = 0
+        personal_fact_count = 0
         try:
             v = _get_vault()
             admins = v.list_admins_public()
@@ -107,8 +160,11 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             vd = v.load()
             earcons_enabled = bool(vd.earcons_enabled)
             playbook_count = len(vd.playbooks)
+            personal_fact_count = len(vd.personal_facts)
         except Exception:
             pass
+        sched = _get_scheduler()
+        bb = _get_blackboard()
         recent_events: list[dict] = []
         try:
             if TRACE_PATH.exists():
@@ -130,6 +186,9 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             "admins": admins,
             "earcons_enabled": earcons_enabled,
             "playbook_count": playbook_count,
+            "personal_fact_count": personal_fact_count,
+            "active_tasks": sched.active_count,
+            "blackboard_count": len(bb.list_public()),
             "browser_ext_connected": BROWSER_HUB.has_connected_extension,
             "stt_model": os.environ.get("DOT_STT_MODEL", "mlx-community/whisper-large-v3-turbo-q4"),
             "recent_events": recent_events,
@@ -245,6 +304,54 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
         d.earcons_enabled = bool(req.earcons_enabled)
         v.save(d)
         return {"ok": True, "earcons_enabled": d.earcons_enabled}
+
+    @app.get("/tasks")
+    async def list_tasks() -> dict:
+        sched = _get_scheduler()
+        return {
+            "ok": True,
+            "active_count": sched.active_count,
+            "gui_busy": sched.gui_busy,
+            "tasks": sched.list_public(),
+        }
+
+    @app.post("/tasks/submit")
+    async def submit_task(req: TaskSubmitRequest) -> dict:
+        goal = req.goal.strip()
+        if not goal:
+            raise HTTPException(status_code=400, detail="goal cannot be empty")
+        rec = _get_scheduler().submit(goal, input_source="typed", mode_override=req.mode)
+        return {"ok": True, "task": rec.to_public()}
+
+    @app.post("/tasks/{task_id}/cancel")
+    async def cancel_task(task_id: str) -> dict:
+        sched = _get_scheduler()
+        if task_id == "all":
+            n = sched.cancel_all("studio")
+            return {"ok": True, "cancelled": n, "tasks": sched.list_public()}
+        ok = sched.cancel(task_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"Active task {task_id!r} not found")
+        return {"ok": True, "tasks": sched.list_public()}
+
+    @app.get("/blackboard")
+    async def get_blackboard() -> dict:
+        items = _get_blackboard().list_public()
+        return {"ok": True, "count": len(items), "items": items}
+
+    @app.delete("/blackboard")
+    async def clear_blackboard() -> dict:
+        cleared = _get_blackboard().clear()
+        return {"ok": True, "cleared": cleared, "items": []}
+
+    @app.get("/profile")
+    async def get_profile() -> dict:
+        return {"ok": True, "facts": _get_vault().get_personal_facts()}
+
+    @app.post("/profile")
+    async def update_profile(req: ProfileUpdateRequest) -> dict:
+        facts = _get_vault().update_personal_facts(req.facts)
+        return {"ok": True, "facts": facts}
 
     if debug:
         from .safety.tiers import ActionSpec

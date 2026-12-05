@@ -25,6 +25,7 @@ from .planner.agent import AgentLoop
 from .planner.providers import PlannerProvider, make_planner
 from .runtime import DotRuntime
 from .safety.tiers import ActionSpec
+from .scheduler import TaskRecord, TaskScheduler
 from .security.memory import AdminBehaviorStore
 from .security.playbooks import PlaybookStore
 from .security.speaker_id import AdminAuthGate, SpeakerCheck
@@ -170,6 +171,7 @@ class VoiceIntentRouter:
         self.samples_provider = samples_provider
         self._owner_verifier = owner_verifier
         self.agent = AgentLoop(rt, planner or make_planner(), memory=self.memory, playbooks=self.playbooks)
+        self.scheduler = TaskScheduler(self._run_scheduled_goal, on_all_idle=self._on_scheduler_idle)
         self.followup_window_s = followup_window_s
         self.require_wake_when_dormant = require_wake_when_dormant
         self._active_until: float = 0.0
@@ -179,6 +181,8 @@ class VoiceIntentRouter:
         self._enroll_buffer: Optional[list[list[float]]] = None
         self.rt.on_client_state_change = self._on_client_state_change
         self.rt.on_user_input = self.on_user_input
+        self.rt.on_interrupt = lambda reason: self.scheduler.cancel_all(reason)
+        self.rt._scheduler = self.scheduler  # type: ignore[attr-defined]
 
     def _spawn(self, coro) -> asyncio.Task:
         t = asyncio.create_task(coro)
@@ -204,7 +208,8 @@ class VoiceIntentRouter:
 
     @property
     def in_followup_window(self) -> bool:
-        # Never allow un-woken ambient chatter to hijack an actively running ACTING task!
+        # Never allow un-woken ambient chatter to hijack an actively running ACTING task
+        # (woken commands like "Hey Dot, ..." and typed/Studio commands still dispatch concurrently!).
         if self.rt.hud.state == "ACTING":
             return False
         return time.monotonic() < self._active_until or self.rt.hud.state in {"LISTENING", "INTERACT"}
@@ -555,23 +560,43 @@ class VoiceIntentRouter:
             return ActionSpec(kind="system.control", target_label="Dark mode", args={"command": "dark_mode_toggle"})
         return None
 
+    async def _run_scheduled_goal(self, goal: str, input_source: str, rec: TaskRecord) -> str:
+        if rec.mode == "headless":
+            bg_loop = AgentLoop(
+                self.rt,
+                self.agent.planner,
+                memory=self.memory,
+                playbooks=self.playbooks,
+                blackboard=self.agent.blackboard,
+                headless=True,
+                max_steps=self.agent.max_steps,
+                step_settle_s=0.05,
+                done_hold_s=0.05,
+            )
+            bg_loop.conversation_context = list(self.agent.conversation_context)
+            outcome = await bg_loop.run_goal(goal, input_source=input_source)
+            if len(bg_loop.conversation_context) > len(self.agent.conversation_context):
+                self.agent.conversation_context.extend(
+                    bg_loop.conversation_context[len(self.agent.conversation_context) :]
+                )
+                self.agent.conversation_context = self.agent.conversation_context[-12:]
+            rec.detail = outcome
+            return outcome
+        outcome = await self.agent.run_goal(goal, input_source=input_source)
+        rec.detail = outcome
+        return outcome
+
+    async def _on_scheduler_idle(self, outcome: str, _input_source: str) -> None:
+        if outcome == "interact_open":
+            self.open_followup_window(max(self.followup_window_s, 15.0))
+        elif outcome in {"done", "cannot_complete", "max_steps"} and self.followup_window_s > 0:
+            if self.rt.hud.state not in {"CONFIRM", "INTERACT"}:
+                await self.rt.set_state("LISTENING", label="Listening…")
+            self.open_followup_window(self.followup_window_s)
+        elif self.rt.hud.state not in {"CONFIRM", "INTERACT"}:
+            await self.rt.set_state("DORMANT")
+
     def _start_goal(self, goal: str, *, input_source: str) -> None:
-        for t in list(self.rt.barge_in.active_llm_tasks):
-            t.cancel()
         if self._followup_timer and not self._followup_timer.done():
             self._followup_timer.cancel()
-
-        async def _run_agent() -> None:
-            try:
-                outcome = await self.agent.run_goal(goal, input_source=input_source)
-                if outcome == "interact_open":
-                    self.open_followup_window(max(self.followup_window_s, 15.0))
-                elif outcome in {"done", "cannot_complete", "max_steps"} and self.followup_window_s > 0:
-                    await self.rt.set_state("LISTENING", label="Listening…")
-                    self.open_followup_window(self.followup_window_s)
-                elif self.rt.hud.state not in {"CONFIRM", "INTERACT"}:
-                    await self.rt.set_state("DORMANT")
-            except asyncio.CancelledError:
-                raise
-
-        self.rt.barge_in.track_llm(self._spawn(_run_agent()))
+        self.scheduler.submit(goal, input_source=input_source)

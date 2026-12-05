@@ -47,9 +47,29 @@ interface DaemonStatus {
   admins?: AdminSummary[];
   earcons_enabled?: boolean;
   playbook_count?: number;
+  personal_fact_count?: number;
+  active_tasks?: number;
+  blackboard_count?: number;
   browser_ext_connected?: boolean;
   stt_model: string;
   recent_events: Array<Record<string, unknown>>;
+}
+
+interface TaskSummary {
+  id: string;
+  goal: string;
+  mode: "headless" | "gui";
+  status: string;
+  outcome?: string | null;
+  detail?: string | null;
+}
+
+interface BlackboardItem {
+  key: string;
+  kind: string;
+  title: string;
+  preview: string;
+  metadata?: Record<string, unknown>;
 }
 
 const DEFAULT_PROMPTS = [
@@ -243,6 +263,89 @@ async function refreshAll() {
           )
           .join("")
       : `<div class="trace-item">No learned playbooks yet. Complete any clean 2+ step workflow and Dot will encrypt &amp; cache it automatically.</div>`;
+  }
+
+  // Update Tasks, Blackboard & Personal Profile tab
+  const tasksList = document.getElementById("tasks-list");
+  if (tasksList && env.daemon_running) {
+    try {
+      const tr = await fetch(`${DAEMON_BASE}/tasks`);
+      if (tr.ok) {
+        const td = await tr.json();
+        const tasks: TaskSummary[] = td.tasks ?? [];
+        tasksList.innerHTML = tasks.length
+          ? tasks
+              .slice(0, 12)
+              .map(
+                (t) => `
+              <div class="perm-item">
+                <div>
+                  <div class="perm-title">[${t.mode.toUpperCase()}] ${t.goal} — <span class="stat-val ${t.status === "done" ? "ok" : "warn"}">${t.status}</span></div>
+                  <div class="perm-sub">ID: ${t.id}${t.outcome ? ` • Outcome: ${t.outcome}` : ""}</div>
+                </div>
+                ${t.status === "running" || t.status === "queued" ? `<button class="btn btn-ghost" data-cancel-task="${t.id}">Cancel</button>` : ""}
+              </div>`
+              )
+              .join("")
+          : `<div class="trace-item">No tasks submitted yet. Speak multiple commands or dispatch a background job above.</div>`;
+      }
+    } catch {
+      // ignore transient offline
+    }
+  }
+
+  const bbList = document.getElementById("blackboard-list");
+  if (bbList && env.daemon_running) {
+    try {
+      const br = await fetch(`${DAEMON_BASE}/blackboard`);
+      if (br.ok) {
+        const bd = await br.json();
+        const items: BlackboardItem[] = bd.items ?? [];
+        bbList.innerHTML = items.length
+          ? items
+              .slice(0, 8)
+              .map(
+                (it) => `
+              <div class="perm-item">
+                <div>
+                  <div class="perm-title">[${it.kind}] ${it.title}</div>
+                  <div class="perm-sub">${it.preview.slice(0, 180)}${it.metadata?.path ? ` • ${String(it.metadata.path)}` : ""}</div>
+                </div>
+              </div>`
+              )
+              .join("")
+          : `<div class="trace-item">Blackboard empty — deep web research, PDF reads, and generated files appear here automatically.</div>`;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const factsList = document.getElementById("profile-facts-list");
+  if (factsList && env.daemon_running) {
+    try {
+      const pr = await fetch(`${DAEMON_BASE}/profile`);
+      if (pr.ok) {
+        const pd = await pr.json();
+        const entries = Object.entries((pd.facts ?? {}) as Record<string, string>);
+        factsList.innerHTML = entries.length
+          ? entries
+              .map(
+                ([k, v]) => `
+              <div class="perm-item">
+                <div>
+                  <div class="perm-title">${k}</div>
+                  <div class="perm-sub">${v}</div>
+                </div>
+                <button class="btn btn-ghost" data-delete-fact="${k}">Remove</button>
+              </div>`
+              )
+              .join("")
+          : `<div class="trace-item">No personal facts saved yet (e.g. home_station = New Delhi - NDLS, home_city = Delhi).</div>`;
+      }
+    } catch {
+      // ignore
+    }
   }
 
   // Update live activity panel
@@ -457,6 +560,99 @@ document.getElementById("playbooks-list")?.addEventListener("click", async (e) =
     void refreshAll();
   } catch {
     appendLog("Failed to delete playbook — check daemon connection.");
+  }
+});
+
+// Tasks, Blackboard & Personal Profile handlers
+document.getElementById("task-submit-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const inp = document.getElementById("task-goal-input") as HTMLInputElement;
+  const goal = inp?.value.trim() ?? "";
+  if (!goal) return;
+  try {
+    const r = await fetch(`${DAEMON_BASE}/tasks/submit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ goal }),
+    });
+    if (r.ok) {
+      inp.value = "";
+      appendLog(`Dispatched task: ${goal}`);
+      void refreshAll();
+    }
+  } catch {
+    appendLog("Daemon offline — click Start in the sidebar first.");
+  }
+});
+
+document.getElementById("btn-cancel-all-tasks")?.addEventListener("click", async () => {
+  try {
+    await fetch(`${DAEMON_BASE}/tasks/all/cancel`, { method: "POST" });
+    appendLog("Cancelled all active tasks.");
+    void refreshAll();
+  } catch {
+    appendLog("Failed to cancel tasks.");
+  }
+});
+
+document.getElementById("tasks-list")?.addEventListener("click", async (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-cancel-task]");
+  const taskId = btn?.dataset.cancelTask;
+  if (!taskId) return;
+  try {
+    await fetch(`${DAEMON_BASE}/tasks/${encodeURIComponent(taskId)}/cancel`, { method: "POST" });
+    void refreshAll();
+  } catch {
+    appendLog("Failed to cancel task.");
+  }
+});
+
+document.getElementById("btn-clear-blackboard")?.addEventListener("click", async () => {
+  try {
+    await fetch(`${DAEMON_BASE}/blackboard`, { method: "DELETE" });
+    void refreshAll();
+  } catch {
+    appendLog("Failed to clear blackboard.");
+  }
+});
+
+document.getElementById("profile-fact-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const kInp = document.getElementById("fact-key-input") as HTMLInputElement;
+  const vInp = document.getElementById("fact-val-input") as HTMLInputElement;
+  const k = kInp?.value.trim() ?? "";
+  const v = vInp?.value.trim() ?? "";
+  if (!k || !v) return;
+  try {
+    const r = await fetch(`${DAEMON_BASE}/profile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ facts: { [k]: v } }),
+    });
+    if (r.ok) {
+      kInp.value = "";
+      vInp.value = "";
+      appendLog(`Saved encrypted fact: ${k}`);
+      void refreshAll();
+    }
+  } catch {
+    appendLog("Failed to save profile fact.");
+  }
+});
+
+document.getElementById("profile-facts-list")?.addEventListener("click", async (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-delete-fact]");
+  const k = btn?.dataset.deleteFact;
+  if (!k) return;
+  try {
+    await fetch(`${DAEMON_BASE}/profile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ facts: { [k]: "" } }),
+    });
+    void refreshAll();
+  } catch {
+    appendLog("Failed to delete profile fact.");
   }
 });
 

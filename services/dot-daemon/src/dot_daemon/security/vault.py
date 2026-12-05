@@ -48,6 +48,7 @@ class VaultData:
     voice_persona: str = "in"  # in (Rishi + Hindi) | us (Samantha/Heart + Hindi)
     notes: list[str] = field(default_factory=list)
     playbooks: list[dict[str, Any]] = field(default_factory=list)
+    personal_facts: dict[str, str] = field(default_factory=dict)
     earcons_enabled: bool = True
     enrolled_at: Optional[str] = None
 
@@ -129,7 +130,8 @@ class AdminVault:
         ct = base64.b64decode(blob["ciphertext"])
         pt = AESGCM(self._get_key()).decrypt(nonce, ct, self.AAD)
         raw = json.loads(pt.decode("utf-8"))
-        self._cache = VaultData(**raw)
+        known = {k: v for k, v in raw.items() if k in VaultData.__dataclass_fields__}
+        self._cache = VaultData(**known)
         return self._cache
 
     def save(self, data: Optional[VaultData] = None) -> None:
@@ -256,6 +258,24 @@ class AdminVault:
         d.voice_embeddings = d.admin_profiles[0]["embeddings"] if d.admin_profiles else []
         self.save(d)
         return True
+
+    # --- Personal Facts Profile (encrypted inside vault.enc) -------------------
+    def get_personal_facts(self) -> dict[str, str]:
+        return dict(self.load().personal_facts)
+
+    def update_personal_facts(self, updates: dict[str, str]) -> dict[str, str]:
+        d = self.load()
+        for k, v in updates.items():
+            ck = re.sub(r"[^a-zA-Z0-9_ -]+", "", (k or "").strip())[:48]
+            if not ck:
+                continue
+            cv = str(v or "").strip()[:240]
+            if cv:
+                d.personal_facts[ck] = cv
+            else:
+                d.personal_facts.pop(ck, None)
+        self.save(d)
+        return dict(d.personal_facts)
 
     # --- Audit Trail (never logs raw audio, video frames, or secrets) ----------
     def record_audit(

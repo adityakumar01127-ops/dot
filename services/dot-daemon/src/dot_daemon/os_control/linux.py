@@ -89,6 +89,31 @@ class LinuxAdapter:  # pragma: no cover - exercised on Linux
                 raise ValueError("presentation.create requires topic")
             out_path, total, title = create_and_open_presentation(topic, slide_count=int(a.get("slide_count") or 4))
             return f"created & opened {total}-slide PPT {title!r} at {out_path}"
+        if k == "document.create_docx":
+            from .documents import create_and_open_docx
+
+            out_path, title = create_and_open_docx(str(a.get("query") or a.get("topic") or ""))
+            return f"created & opened Word report {title!r} at {out_path}"
+        if k == "spreadsheet.create_xlsx":
+            from .documents import create_and_open_xlsx
+
+            out_path, nrows, title = create_and_open_xlsx(str(a.get("query") or a.get("topic") or ""))
+            return f"created & opened Excel sheet {title!r} ({nrows} rows) at {out_path}"
+        if k == "pdf.extract_text":
+            from .documents import extract_pdf_document
+
+            info = extract_pdf_document(str(a.get("path") or a.get("query") or ""))
+            return f"extracted {info['pages']} pages from {info['name']}: {info['preview']}"
+        if k == "web.deep_research":
+            from .web_engine import parallel_web_research
+
+            res = parallel_web_research(str(a.get("query") or ""))
+            return f"researched {res['query']!r} ({res['pages_read']} pages)"
+        if k == "web.extract_page":
+            from .web_engine import extract_url_content
+
+            res = extract_url_content(str(a.get("url") or ""))
+            return f"extracted {res['title']!r}: {res['text'][:240]}"
         if k == "social.compose":
             platform = str(a.get("platform", "linkedin")).strip().lower()
             url = "https://x.com/compose/post" if platform in {"x", "twitter"} else "https://www.linkedin.com/feed/?shareActive=true"

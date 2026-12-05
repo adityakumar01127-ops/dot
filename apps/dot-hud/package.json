@@ -1,7 +1,7 @@
 {
   "name": "dot-hud",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,7 +10,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@dot/protocol": "0.3.0",
+    "@dot/protocol": "0.4.0",
     "@tauri-apps/api": "^2.1.1"
   },
   "devDependencies": {

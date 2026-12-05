@@ -65,6 +65,7 @@ class DotRuntime:
         self.barge_in = BargeInController(tts, self.set_state, self.router.clear_queue, lambda: self.hud.state)
         self.on_client_state_change: Optional[Callable[[str], None]] = None
         self.on_user_input: Optional[Callable[[str, str], Awaitable[None]]] = None
+        self.on_interrupt: Optional[Callable[[str], Any]] = None
         self.interrupts = 0
 
     # --- outbound --------------------------------------------------------------
@@ -142,6 +143,11 @@ class DotRuntime:
             self.tts.cancel()
         for t in self.barge_in.active_llm_tasks:
             t.cancel()
+        if self.on_interrupt is not None:
+            try:
+                self.on_interrupt(reason)
+            except Exception:
+                pass
         self.router.abort()
         self.hud.force_dormant()
         await self.broadcast(self.snapshot_message())

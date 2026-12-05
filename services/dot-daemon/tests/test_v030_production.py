@@ -423,7 +423,7 @@ def test_earcon_waveforms_and_preferences_and_playbooks_endpoints(tmp_path: Path
         assert r_pref.json()["earcons_enabled"] is False
 
         st = client.get("/status").json()
-        assert st["version"] == "0.3.0"
+        assert st["version"] == "0.4.0"
         assert st["earcons_enabled"] is False
         assert st["playbook_count"] == 1
 

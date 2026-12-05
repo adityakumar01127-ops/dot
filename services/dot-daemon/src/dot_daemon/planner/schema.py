@@ -10,10 +10,20 @@ ActionKind = Literal[
     "app.open",
     "url.open",
     "web.search",
+    "web.deep_research",
+    "web.extract_page",
     "media.play",
     "content.research_draft",
     "social.compose",
     "presentation.create",
+    "document.create_docx",
+    "spreadsheet.create_xlsx",
+    "pdf.extract_text",
+    "calendar.create_event",
+    "reminder.create",
+    "notes.create",
+    "contacts.search",
+    "shortcuts.run",
     "browser.play_first",
     "browser.switch_tab",
     "browser.dom_click",
@@ -63,6 +73,18 @@ class PlannedAction(BaseModel):
     tab_query: Optional[str] = Field(
         default=None,
         description="For browser.switch_tab: browser tab title or keyword (e.g. 'Claude', 'Cloud Code', 'IRCTC').",
+    )
+    event_start_iso: Optional[str] = Field(
+        default=None,
+        description="ISO-8601 local start datetime for calendar.create_event (e.g. '2026-12-06T16:00:00').",
+    )
+    duration_minutes: Optional[int] = Field(
+        default=None,
+        description="Duration in minutes for calendar.create_event (default 60).",
+    )
+    shortcut_name: Optional[str] = Field(
+        default=None,
+        description="Installed macOS Shortcut name for shortcuts.run.",
     )
     share_method: Optional[str] = Field(default=None, description="Share destination for photos.share (e.g. 'airdrop', 'messages').")
     settings_pane: Optional[str] = Field(default=None, description="For system.open_settings: 'screen_recording', 'accessibility', or 'microphone'.")

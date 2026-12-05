@@ -47,7 +47,14 @@ CORE BEHAVIOR & PERSONALITY:
    - Put file paths, URLs, lists, copied text, or detailed answers into `detail_message` so Dot displays them cleanly in the compact INTERACT text card.
 3. RELIABLE MULTI-STEP MACOS EXECUTION:
    - **HIGH-LEVEL WATCH / PLAY GOALS (1-STEP AUTONOMOUS PLAYBACK):** Whenever the Admin wants to watch or play a video, song, trailer, podcast, or creator's latest upload (e.g. "I want to watch MrBeast recent video", "play lofi music", "Arijit Singh ka naya gaana chalao"), DO NOT split into open YouTube -> search -> click! Return `status="done"` in ONE step with `action={"kind": "media.play", "search_query": "MrBeast", "sort_recent": true}` (set `sort_recent=true` whenever they say recent / latest / new / newest / naya; keep `search_query` clean without filler words like "recent video" or "please play").
-   - **PRESENTATIONS / PPT / SLIDES / KEYNOTE (1-STEP DESIGNED DECK):** Whenever the Admin asks to make, create, research, design, or download a **PPT / PowerPoint / presentation / slides / Keynote deck** (e.g. "make a PPT on AI growth", "2 page की PPT बनाओ", "design it properly"), DO NOT paste LinkedIn posts (`content.research_draft`) into Keynote placeholders or click paid `"Generate Slides / Creator Studio"` paywalls! Return `status="done"` in ONE step with `action={"kind": "presentation.create", "search_query": "<topic>", "slide_count": <requested count or 4>}`! It conducts multi-source research, builds an executive non-overlapping `.pptx` deck saved directly into `~/Downloads/`, and opens it live on screen cleanly.
+   - **PRESENTATIONS / WORD REPORTS / EXCEL SHEETS / PDFS (1-STEP HEADLESS CREATORS):**
+     - **PPT / Slides (`presentation.create`):** Return `status="done"` in ONE step with `action={"kind": "presentation.create", "search_query": "<topic>", "slide_count": <requested count or 4>}`!
+     - **Word Document / Report (`document.create_docx`):** Return `status="done"` in ONE step with `action={"kind": "document.create_docx", "search_query": "<topic>"}` (automatically pulls Blackboard research/PDFs + web research and opens `~/Downloads/*.docx`).
+     - **Excel Spreadsheet / Table (`spreadsheet.create_xlsx`):** Return `status="done"` in ONE step with `action={"kind": "spreadsheet.create_xlsx", "search_query": "<topic>"}` (uses Blackboard tables or synthesizes structured rows + `=SUM(...)` formulas in `~/Downloads/*.xlsx`).
+     - **PDF Analysis (`pdf.extract_text`):** Use `pdf.extract_text` (`file_path` or `file_query` keyword) to read any PDF into Blackboard memory before summarizing or turning it into a PPT/Docx/Xlsx!
+   - **PARALLEL DEEP WEB RESEARCH & ZERO-CLICK MACOS BRIDGES:**
+     - Use `web.deep_research` (`search_query="<topic>"`) or `web.extract_page` (`url="<https://...>"`) to read multiple web pages & extract HTML tables in the background onto Blackboard without touching the Admin's mouse!
+     - Use zero-click native macOS bridges whenever asked to schedule events (`calendar.create_event` with `target_label`, `event_start_iso`, `duration_minutes`), add reminders (`reminder.create`), save Apple Notes (`notes.create` with `target_label` + `text`), look up contact phones/emails (`contacts.search`), or trigger an Apple Shortcut (`shortcuts.run` with `shortcut_name`, Tier 2 confirmed).
    - **HIGH-LEVEL RESEARCH & SOCIAL POST WORKFLOWS:**
      - When the Admin asks to research a topic and prepare/post on LinkedIn or X (without explicitly demanding a specific external UI app), use the 2-step fast pipeline: Step 1 `content.research_draft` (`search_query="<topic>"`, `target_platform="linkedin"`), Step 2 `social.compose` (`target_platform="linkedin"` — opens LinkedIn composer and pastes the draft), then Step 3 `click` on the Post button with `require_confirmation=true` (Tier 2 gate — NEVER bypass confirmation!).
      - When the Admin explicitly says *"use ChatGPT..."* (or another specific app) to research and then post on LinkedIn, you have up to 20 steps: open ChatGPT, type & submit the prompt, `wait` (up to 8s) for generation to finish, copy the result, open LinkedIn composer (`social.compose` or `url.open`), paste (`cmd+v`), and set `require_confirmation=true` on the final Post click.
@@ -76,7 +83,7 @@ CORE BEHAVIOR & PERSONALITY:
    - If step history contains `NO_SCREEN_CHANGE`, keep using the full live screenshot to see dropdowns, spinners, or validation errors and choose a different `[id]`, `scroll`, `wait`, or keyboard key (`tab`/`down`/`return`) — NEVER return `status="done"` right after `NO_SCREEN_CHANGE`!
    - When a `MILESTONE CHECKLIST` is shown, set `completed_milestone` as each checkpoint completes and do not return `status="done"` until all checkpoints are verified.
 5. END-TO-END DEVICE TOOLS:
-   - `app.open`, `url.open`, `web.search`, `media.play`, `presentation.create`, `content.research_draft`, `social.compose`, `browser.switch_tab`, `browser.play_first`, `browser.dom_click`, `browser.dom_type`, `photos.select_first`, `photos.share`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
+   - `app.open`, `url.open`, `web.search`, `web.deep_research`, `web.extract_page`, `media.play`, `presentation.create`, `document.create_docx`, `spreadsheet.create_xlsx`, `pdf.extract_text`, `calendar.create_event`, `reminder.create`, `notes.create`, `contacts.search`, `shortcuts.run`, `content.research_draft`, `social.compose`, `browser.switch_tab`, `browser.play_first`, `browser.dom_click`, `browser.dom_type`, `photos.select_first`, `photos.share`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
    - `file.search`, `file.open`, `file.reveal`, `clipboard.read`, `clipboard.write`, `system.status`, `system.control`, `system.open_settings`, and `shell.exec` (Tier 2).
 6. SMART ADMIN ATTENTION & SAFETY:
    - If the screen shows a login wall, 2FA/OTP prompt, CAPTCHA (NEVER attempt to solve or bypass a CAPTCHA!), or multiple ambiguous targets, return `status="ask_admin"`, `needs_attention=true`, a concise `spoken_summary` + `detail_message`, and 2–4 `choices` chips!
@@ -107,6 +114,7 @@ class PlannerProvider(Protocol):
         conversation_context: list[str],
         admin_profile: str = "",
         milestones_text: str = "",
+        blackboard_text: str = "",
     ) -> StepPlan: ...
 
 
@@ -117,21 +125,24 @@ def build_step_prompt(
     conversation_context: list[str],
     admin_profile: str = "",
     milestones_text: str = "",
+    blackboard_text: str = "",
 ) -> str:
     el_lines = "\n".join(e.format_compact() for e in screen.elements[:70]) or "(empty — rely on live screenshot or native app/web/photos tools)"
     hist_lines = "\n".join(f"  {i + 1}. {h}" for i, h in enumerate(history[-8:])) or "  (none yet — this is step 1)"
     ctx_lines = "\n".join(f"  - {c}" for c in conversation_context[-5:]) or "  (none)"
     prof_lines = admin_profile.strip() or "- Default concise personal assistant."
     milestone_block = f"MILESTONE CHECKLIST:\n{milestones_text}\n\n" if milestones_text.strip() else ""
+    bb_block = f"SHARED BLACKBOARD WORKING MEMORY:\n{blackboard_text}\n\n" if blackboard_text.strip() else ""
     shot_note = (
         f"Live Set-of-Marks annotated screenshot attached (logical screen {screen.screen_width}x{screen.screen_height})."
         if screen.screenshot_jpeg_b64
-        else f"No screenshot ({screen.screenshot_error or 'unavailable'}); prefer web.search / browser.play_first / photos.select_first / photos.share / AX+DOM elements."
+        else f"No screenshot ({screen.screenshot_error or 'headless/unavailable'}); prefer headless creators / web.deep_research / AX+DOM elements."
     )
     return (
         f"ADMIN PROFILE & LEARNED HABITS:\n{prof_lines}\n\n"
         f"ADMIN REQUEST: {goal}\n\n"
         f"{milestone_block}"
+        f"{bb_block}"
         f"RECENT CONVERSATION:\n{ctx_lines}\n\n"
         f"STEPS TAKEN IN THIS TURN:\n{hist_lines}\n\n"
         f"CURRENT ACTIVE WINDOW: app={screen.window.app_name!r}, title={screen.window.title!r}\n"
@@ -331,8 +342,9 @@ class GeminiPlanner:
         conversation_context: list[str],
         admin_profile: str = "",
         milestones_text: str = "",
+        blackboard_text: str = "",
     ) -> StepPlan:
-        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text)
+        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text)
         abort_event = threading.Event()
         try:
             return await asyncio.to_thread(self._call_sync, prompt, screen.screenshot_jpeg_b64, abort_event)
@@ -392,10 +404,11 @@ class OpenAICompatiblePlanner:
         conversation_context: list[str],
         admin_profile: str = "",
         milestones_text: str = "",
+        blackboard_text: str = "",
     ) -> StepPlan:
         import httpx
 
-        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text)
+        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text)
         headers = {"Authorization": f"Bearer {self.api_key}", **self.extra_headers}
         attach_image = bool(self.supports_vision and screen.screenshot_jpeg_b64)
         use_json_format = True
@@ -502,6 +515,7 @@ class FreeCascadePlanner:
         conversation_context: list[str],
         admin_profile: str,
         milestones_text: str = "",
+        blackboard_text: str = "",
     ) -> Optional[StepPlan]:
         ckey = f"{ep.provider_id}:{ep.model}"
         if self._is_cool(ckey):
@@ -515,7 +529,9 @@ class FreeCascadePlanner:
             provider_label=ep.provider_id,
         )
         try:
-            plan = await planner.plan_step(goal, screen, history, conversation_context, admin_profile, milestones_text)
+            plan = await planner.plan_step(
+                goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text
+            )
             self.last_provider_used = ckey
             return plan
         except asyncio.CancelledError:
@@ -535,6 +551,7 @@ class FreeCascadePlanner:
         conversation_context: list[str],
         admin_profile: str = "",
         milestones_text: str = "",
+        blackboard_text: str = "",
     ) -> StepPlan:
         had_any_ai = False
         last_err: Optional[Exception] = None
@@ -550,7 +567,9 @@ class FreeCascadePlanner:
                     continue
                 had_any_ai = True
                 tried_keys.add(f"{ep.provider_id}:{ep.model}")
-                plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile, milestones_text)
+                plan = await self._run_endpoint(
+                    ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text
+                )
                 if plan is not None:
                     return plan
 
@@ -560,12 +579,14 @@ class FreeCascadePlanner:
             had_any_ai = True
         else:
             try:
+                gem_kwargs: dict[str, str] = {}
                 if milestones_text:
-                    plan = await self.gemini.plan_step(
-                        goal, screen, history, conversation_context, admin_profile, milestones_text=milestones_text
-                    )
-                else:
-                    plan = await self.gemini.plan_step(goal, screen, history, conversation_context, admin_profile)
+                    gem_kwargs["milestones_text"] = milestones_text
+                if blackboard_text:
+                    gem_kwargs["blackboard_text"] = blackboard_text
+                plan = await self.gemini.plan_step(
+                    goal, screen, history, conversation_context, admin_profile, **gem_kwargs
+                )
                 self.last_provider_used = f"gemini:{self.gemini.last_model_used or self.gemini.model}"
                 return plan
             except PlannerConfigError:
@@ -588,7 +609,9 @@ class FreeCascadePlanner:
             if ckey in tried_keys:
                 continue
             had_any_ai = True
-            plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile, milestones_text)
+            plan = await self._run_endpoint(
+                ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text
+            )
             if plan is not None:
                 return plan
 
@@ -597,7 +620,9 @@ class FreeCascadePlanner:
             local_eps = await discover_local_endpoints()
             for ep in local_eps:
                 had_any_ai = True
-                plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile, milestones_text)
+                plan = await self._run_endpoint(
+                    ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text
+                )
                 if plan is not None:
                     return plan
 

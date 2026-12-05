@@ -19,7 +19,8 @@
           <button class="nav-item" data-tab="brains">3. AI Brains &amp; Keys</button>
           <button class="nav-item" data-tab="voice">4. Voice Lock &amp; Admins</button>
           <button class="nav-item" data-tab="playbooks">5. Playbooks &amp; Prefs</button>
-          <button class="nav-item" data-tab="activity">6. Live Activity</button>
+          <button class="nav-item" data-tab="tasks">6. Tasks &amp; Memory</button>
+          <button class="nav-item" data-tab="activity">7. Live Activity</button>
         </nav>
         <div class="sidebar-foot">
           <div class="status-row">
@@ -171,7 +172,53 @@
           <div class="perm-list" id="playbooks-list"></div>
         </section>
 
-        <!-- Tab 6: Daemon & Live Activity -->
+        <!-- Tab 6: Concurrent Multitasking, Blackboard & Encrypted Profile -->
+        <section class="panel" id="tab-tasks">
+          <header class="panel-head">
+            <h1>Concurrent Tasks, Blackboard &amp; Personal Profile</h1>
+            <p>Launch parallel headless jobs (research, PPT/Word/Excel, PDF, Calendar/Notes) alongside queued GUI tasks without cancelling running work.</p>
+          </header>
+
+          <form class="key-form" id="task-submit-form" style="margin-bottom:16px;">
+            <div class="key-row">
+              <label>
+                <span>Dispatch Background or Foreground Goal</span>
+                <input type="text" id="task-goal-input" placeholder="e.g. Research AI chips and make an Excel sheet in Downloads" autocomplete="off" />
+              </label>
+            </div>
+            <div class="action-bar">
+              <button class="btn btn-primary" type="submit">Run Task (Auto Parallel / Queue)</button>
+              <button class="btn btn-ghost" type="button" id="btn-cancel-all-tasks">Stop All Active</button>
+            </div>
+          </form>
+
+          <h3 style="margin:12px 0 8px;font-size:14px;">Active &amp; Recent Tasks</h3>
+          <div class="perm-list" id="tasks-list" style="margin-bottom:18px;"></div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;margin:14px 0 8px;">
+            <h3 style="margin:0;font-size:14px;">Shared Blackboard Memory (Cross-Task Context)</h3>
+            <button class="btn btn-ghost btn-sm" type="button" id="btn-clear-blackboard">Clear Blackboard</button>
+          </div>
+          <div class="perm-list" id="blackboard-list" style="margin-bottom:18px;"></div>
+
+          <h3 style="margin:14px 0 8px;font-size:14px;">Encrypted Personal Profile (<code>~/.dot/vault.enc</code>)</h3>
+          <form class="key-form" id="profile-fact-form" style="margin-bottom:12px;">
+            <div style="display:grid;grid-template-columns:1fr 2fr auto;gap:8px;align-items:end;">
+              <label>
+                <span>Fact Key</span>
+                <input type="text" id="fact-key-input" placeholder="e.g. home_station" maxlength="48" />
+              </label>
+              <label>
+                <span>Value</span>
+                <input type="text" id="fact-val-input" placeholder="e.g. New Delhi - NDLS" maxlength="200" />
+              </label>
+              <button class="btn btn-primary" type="submit">Save Fact</button>
+            </div>
+          </form>
+          <div class="perm-list" id="profile-facts-list"></div>
+        </section>
+
+        <!-- Tab 7: Daemon & Live Activity -->
         <section class="panel" id="tab-activity">
           <header class="panel-head">
             <h1>Live Activity &amp; Security</h1>
