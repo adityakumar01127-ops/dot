@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewWindow};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
+mod studio;
+
 pub const EDGE_MARGIN: f64 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -110,8 +112,10 @@ fn register_kill_switch(app: &AppHandle) -> ShortcutStatus {
     let primary = Shortcut::new(Some(cmd_or_ctrl() | Modifiers::SHIFT), Code::Escape);
     let fallback = Shortcut::new(Some(cmd_or_ctrl() | Modifiers::ALT | Modifiers::SHIFT), Code::KeyK);
     let interact_sc = Shortcut::new(Some(cmd_or_ctrl() | Modifiers::SHIFT), Code::Space);
+    let studio_sc = Shortcut::new(Some(cmd_or_ctrl() | Modifiers::SHIFT), Code::Comma);
     let gs = app.global_shortcut();
     let _ = gs.register(interact_sc);
+    let _ = gs.register(studio_sc);
     match gs.register(primary) {
         Ok(()) => ShortcutStatus { active: Some(primary.to_string()), error: None },
         Err(e1) => {
@@ -139,6 +143,8 @@ pub fn run() {
                     if event.state() == ShortcutState::Pressed {
                         if shortcut.key == Code::Space {
                             let _ = app.emit("dot://interact", shortcut.to_string());
+                        } else if shortcut.key == Code::Comma {
+                            let _ = studio::open_studio_window(app);
                         } else {
                             let _ = app.emit("dot://kill", shortcut.to_string());
                         }
@@ -147,7 +153,18 @@ pub fn run() {
                 .build(),
         )
         .manage(Mutex::new(ShortcutStatus::default()))
-        .invoke_handler(tauri::generate_handler![resize_for_state, snap_to_edge, shortcut_status])
+        .manage(studio::DaemonProcess::default())
+        .invoke_handler(tauri::generate_handler![
+            resize_for_state,
+            snap_to_edge,
+            shortcut_status,
+            studio::open_studio,
+            studio::studio_environment_status,
+            studio::studio_save_keys,
+            studio::studio_install_packages,
+            studio::studio_daemon_action,
+            studio::studio_open_permission,
+        ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory); // no Dock icon / app switcher entry
@@ -167,6 +184,9 @@ pub fn run() {
                         m.position().to_logical::<f64>(s).y + m.size().to_logical::<f64>(s).height / 2.0
                     });
                 place(&win, Some(size_for_state(HudState::Dormant)), mid)?;
+            }
+            if studio::should_auto_open_studio(&studio::resolve_repo_root()) {
+                let _ = studio::open_studio_window(app.handle());
             }
             Ok(())
         })

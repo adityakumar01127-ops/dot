@@ -1,14 +1,18 @@
 """FastAPI app factory: /ws/hud (JSON-RPC over WebSocket) and /healthz."""
 from __future__ import annotations
 
+import json
 import logging
+import os
 from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 
 from . import __version__
 from .runtime import DotRuntime
+from .trace import TRACE_PATH
 
 log = logging.getLogger(__name__)
 
@@ -31,8 +35,16 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             task.cancel()
 
     app = FastAPI(title="dot-daemon", version=__version__, lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[o for o in ALLOWED_ORIGINS if o is not None],
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["*"],
+    )
     app.state.runtime = rt
 
+    @app.get("/health")
     @app.get("/healthz")
     async def healthz() -> dict:
         try:
@@ -41,6 +53,40 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             perms = {"error": str(e)}
         return {"ok": True, "version": __version__, "state": rt.hud.state,
                 "adapter": rt.router.adapter.name, "permissions": perms, "clients": len(rt.clients)}
+
+    @app.get("/status")
+    async def status() -> dict:
+        try:
+            perms = rt.router.adapter.permissions()
+        except Exception as e:  # noqa: BLE001
+            perms = {"error": str(e)}
+        voice_enrolled = False
+        try:
+            from .security.vault import AdminVault
+
+            voice_enrolled = AdminVault().is_voice_enrolled
+        except Exception:
+            pass
+        recent_events: list[dict] = []
+        try:
+            if TRACE_PATH.exists():
+                lines = TRACE_PATH.read_text(encoding="utf-8", errors="ignore").splitlines()[-15:]
+                for ln in reversed(lines):
+                    if ln.strip():
+                        recent_events.append(json.loads(ln))
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "version": __version__,
+            "state": rt.hud.state,
+            "adapter": rt.router.adapter.name,
+            "permissions": perms,
+            "clients": len(rt.clients),
+            "voice_enrolled": voice_enrolled,
+            "stt_model": os.environ.get("DOT_STT_MODEL", "mlx-community/whisper-large-v3-turbo-q4"),
+            "recent_events": recent_events,
+        }
 
     @app.get("/providers")
     async def providers() -> dict:

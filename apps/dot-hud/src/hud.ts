@@ -183,6 +183,7 @@ export class Hud {
         this.root.innerHTML = `<div class="interact" role="dialog" aria-label="Dot Console">
           <div class="i-head" data-hit>
             <span class="i-title">${esc(label ?? "Dot")}</span>
+            <button class="i-close" data-action="studio" aria-label="Open Dot Studio" title="Open Dot Studio">⚙</button>
             <button class="i-close" data-action="close-interact" aria-label="Close">×</button>
           </div>
           <div class="i-body">${esc(message ?? "Command Dot in English, हिंदी, or Hinglish…")}</div>

@@ -354,3 +354,23 @@ def test_media_play_fast_lane_tier_and_youtube_extractor():
     vid, title = extract_first_youtube_video(sample_html)
     assert vid == "dQw4w9WgXcQ"
     assert title == "MrBeast Latest Challenge"
+
+
+def test_daemon_status_endpoint_and_studio_cors():
+    from fastapi.testclient import TestClient
+
+    from dot_daemon.app import create_app
+    from dot_daemon.runtime import DotRuntime
+
+    client = TestClient(create_app(runtime=DotRuntime(adapter=NullAdapter())))
+    r_health = client.get("/health")
+    assert r_health.status_code == 200 and r_health.json()["ok"] is True
+
+    r_status = client.get("/status", headers={"Origin": "tauri://localhost"})
+    assert r_status.status_code == 200
+    body = r_status.json()
+    assert body["ok"] is True
+    assert "permissions" in body
+    assert "voice_enrolled" in body
+    assert "recent_events" in body
+    assert r_status.headers.get("access-control-allow-origin") == "tauri://localhost"

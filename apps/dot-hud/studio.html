@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dot Studio — Setup &amp; Control Center</title>
+    <link rel="stylesheet" href="/src/studio.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span>Dot Studio</span>
+        </div>
+        <nav class="nav">
+          <button class="nav-item active" data-tab="setup">1. Setup &amp; Packages</button>
+          <button class="nav-item" data-tab="permissions">2. OS Permissions</button>
+          <button class="nav-item" data-tab="brains">3. AI Brains &amp; Keys</button>
+          <button class="nav-item" data-tab="activity">4. Daemon &amp; Activity</button>
+        </nav>
+        <div class="sidebar-foot">
+          <div class="status-row">
+            <span class="dot-ind" id="daemon-ind"></span>
+            <span id="daemon-label">Checking daemon…</span>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" id="btn-start">Start</button>
+            <button class="btn btn-ghost btn-sm" id="btn-restart">Restart</button>
+            <button class="btn btn-ghost btn-sm" id="btn-stop">Stop</button>
+          </div>
+        </div>
+      </aside>
+
+      <main class="content">
+        <!-- Tab 1: Setup & Packages -->
+        <section class="panel active" id="tab-setup">
+          <header class="panel-head">
+            <h1>Device Setup &amp; Packages</h1>
+            <p id="device-meta">Detecting device…</p>
+          </header>
+          <div class="status-grid" id="env-cards"></div>
+          <div class="action-bar">
+            <button class="btn btn-primary" id="btn-install-pkgs">Install / Sync Device Packages</button>
+            <button class="btn btn-ghost" id="btn-refresh">Refresh Status</button>
+          </div>
+          <div class="log-box">
+            <div class="log-head">Live Setup &amp; Daemon Console</div>
+            <pre id="studio-log">Ready. Click "Install / Sync Device Packages" or "Start" to begin.</pre>
+          </div>
+        </section>
+
+        <!-- Tab 2: OS Permissions -->
+        <section class="panel" id="tab-permissions">
+          <header class="panel-head">
+            <h1>OS Permissions &amp; Access</h1>
+            <p>Grant access once, then click Restart Daemon so macOS/Windows activates permissions immediately.</p>
+          </header>
+          <div class="perm-list" id="perm-list"></div>
+          <div class="action-bar">
+            <button class="btn btn-primary" id="btn-perm-restart">Restart Daemon After Granting</button>
+          </div>
+        </section>
+
+        <!-- Tab 3: AI Brains & Keys -->
+        <section class="panel" id="tab-brains">
+          <header class="panel-head">
+            <h1>Connect Free AI Brains</h1>
+            <p>Keys are saved locally to <code>.env</code> (never uploaded). Adding Groq + Gemini gives ~600ms fast-lane + vision.</p>
+          </header>
+          <form class="key-form" id="key-form">
+            <div class="key-row">
+              <label>
+                <span>Groq Free (Fast-Lane ~600ms) <small id="status-GROQ_API_KEY"></small></span>
+                <input type="password" name="GROQ_API_KEY" placeholder="gsk_... (console.groq.com/keys)" autocomplete="off" />
+              </label>
+            </div>
+            <div class="key-row">
+              <label>
+                <span>Google AI Studio (Gemini + Gemma 4 Vision) <small id="status-GEMINI_API_KEY"></small></span>
+                <input type="password" name="GEMINI_API_KEY" placeholder="AIza... (aistudio.google.com/apikey)" autocomplete="off" />
+              </label>
+            </div>
+            <div class="key-row">
+              <label>
+                <span>OpenRouter Free (:free Vision Fallback) <small id="status-OPENROUTER_API_KEY"></small></span>
+                <input type="password" name="OPENROUTER_API_KEY" placeholder="sk-or-... (openrouter.ai/settings/keys)" autocomplete="off" />
+              </label>
+            </div>
+            <div class="key-row">
+              <label>
+                <span>Cerebras (Optional Fast-Lane) <small id="status-CEREBRAS_API_KEY"></small></span>
+                <input type="password" name="CEREBRAS_API_KEY" placeholder="csk-... (cloud.cerebras.ai)" autocomplete="off" />
+              </label>
+            </div>
+            <div class="action-bar">
+              <button class="btn btn-primary" type="submit">Save Keys &amp; Restart Daemon</button>
+              <button class="btn btn-ghost" type="button" id="btn-check-providers">Check Active Providers</button>
+            </div>
+          </form>
+          <pre class="provider-out" id="provider-out">Click "Check Active Providers" once the daemon is running.</pre>
+        </section>
+
+        <!-- Tab 4: Daemon & Live Activity -->
+        <section class="panel" id="tab-activity">
+          <header class="panel-head">
+            <h1>Live Activity &amp; Security</h1>
+            <p>Shortcuts: <code>Cmd/Ctrl+Shift+Esc</code> Kill-Switch • <code>Cmd/Ctrl+Shift+Space</code> Console • <code>Cmd/Ctrl+Shift+,</code> Dot Studio</p>
+          </header>
+          <div class="status-grid" id="runtime-cards"></div>
+          <div class="trace-list" id="trace-list"></div>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="/src/studio.ts"></script>
+  </body>
+</html>

@@ -73,6 +73,7 @@ root.addEventListener("click", (e) => {
   else if (action === "approve") hud.respond(true);
   else if (action === "cancel") hud.respond(false);
   else if (action === "interact" || action === "close-interact") hud.toggleInteract();
+  else if (action === "studio") invoke("open_studio").catch((err) => console.error("studio failed", err));
   else if (action === "chip" && el?.dataset.chip) hud.submitInput(el.dataset.chip, "chip");
 });
 
