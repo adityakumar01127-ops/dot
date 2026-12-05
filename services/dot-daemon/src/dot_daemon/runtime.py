@@ -25,6 +25,7 @@ from dot_protocol import (
 
 from .audio.barge_in import BargeInController
 from .audio.base import TTS
+from .audio.earcons import play_earcon
 from .errors import InvalidTransition
 from .hud_state import HudStateMachine
 from .os_control.base import OSAdapter
@@ -116,6 +117,14 @@ class DotRuntime:
         await self.broadcast(self.snapshot_message())
 
     async def _show_confirm(self, request_id: uuid.UUID, summary: str) -> None:
+        vault = getattr(self, "_vault", None)
+        earcons_on = True
+        if vault is not None:
+            try:
+                earcons_on = bool(vault.load().earcons_enabled)
+            except Exception:
+                pass
+        play_earcon("confirm", enabled=earcons_on)
         await self.set_state("CONFIRM", tier2_action_summary=summary, request_id=request_id)
 
     async def _emit_result(self, result: OsActionResultParams) -> None:

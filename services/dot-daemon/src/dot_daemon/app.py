@@ -14,19 +14,26 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from . import __version__
+from .os_control.browser_bridge import BROWSER_HUB
 from .runtime import DotRuntime
+from .security.playbooks import PlaybookStore
 from .trace import TRACE_PATH
 
 log = logging.getLogger(__name__)
 
 ALLOWED_ORIGINS = {None, "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
                    "http://localhost:1420", "http://127.0.0.1:1420"}
+ALLOWED_BROWSER_EXT_PREFIXES = ("chrome-extension://", "moz-extension://", "safari-web-extension://")
 
 
 class EnrollCaptureRequest(BaseModel):
     name: str = "Primary Admin"
     duration_s: float = 3.2
     reset: bool = False
+
+
+class PreferencesUpdateRequest(BaseModel):
+    earcons_enabled: bool = True
 
 
 def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug: bool = False) -> FastAPI:
@@ -91,10 +98,15 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             perms = {"error": str(e)}
         voice_enrolled = False
         admins: list[dict[str, Any]] = []
+        earcons_enabled = True
+        playbook_count = 0
         try:
             v = _get_vault()
             admins = v.list_admins_public()
             voice_enrolled = len(admins) > 0
+            vd = v.load()
+            earcons_enabled = bool(vd.earcons_enabled)
+            playbook_count = len(vd.playbooks)
         except Exception:
             pass
         recent_events: list[dict] = []
@@ -116,6 +128,9 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             "voice_enrolled": voice_enrolled,
             "admin_count": len(admins),
             "admins": admins,
+            "earcons_enabled": earcons_enabled,
+            "playbook_count": playbook_count,
+            "browser_ext_connected": BROWSER_HUB.has_connected_extension,
             "stt_model": os.environ.get("DOT_STT_MODEL", "mlx-community/whisper-large-v3-turbo-q4"),
             "recent_events": recent_events,
         }
@@ -209,6 +224,28 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
 
         return await provider_status_report()
 
+    @app.get("/playbooks")
+    async def list_playbooks() -> dict:
+        store = PlaybookStore(_get_vault())
+        items = store.list_public()
+        return {"ok": True, "count": len(items), "playbooks": items}
+
+    @app.delete("/playbooks/{playbook_id}")
+    async def delete_playbook(playbook_id: str) -> dict:
+        store = PlaybookStore(_get_vault())
+        removed = store.delete(playbook_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"Playbook {playbook_id!r} not found")
+        return {"ok": True, "playbooks": store.list_public()}
+
+    @app.post("/settings/preferences")
+    async def update_preferences(req: PreferencesUpdateRequest) -> dict:
+        v = _get_vault()
+        d = v.load()
+        d.earcons_enabled = bool(req.earcons_enabled)
+        v.save(d)
+        return {"ok": True, "earcons_enabled": d.earcons_enabled}
+
     if debug:
         from .safety.tiers import ActionSpec
 
@@ -239,5 +276,25 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             pass
         finally:
             rt.clients.discard(ws)
+
+    @app.websocket("/ws/browser")
+    async def ws_browser(ws: WebSocket) -> None:
+        origin = ws.headers.get("origin")
+        if origin not in ALLOWED_ORIGINS and not (
+            isinstance(origin, str) and origin.startswith(ALLOWED_BROWSER_EXT_PREFIXES)
+        ):
+            log.warning("rejecting /ws/browser websocket from origin %s", origin)
+            await ws.close(code=1008)
+            return
+        await ws.accept()
+        BROWSER_HUB.register(ws, asyncio.get_running_loop())
+        try:
+            while True:
+                raw = await ws.receive_text()
+                BROWSER_HUB.handle_incoming(raw)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            BROWSER_HUB.unregister(ws)
 
     return app

@@ -47,6 +47,8 @@ class VaultData:
     preferred_language: str = "auto"  # auto | hinglish | hi | en
     voice_persona: str = "in"  # in (Rishi + Hindi) | us (Samantha/Heart + Hindi)
     notes: list[str] = field(default_factory=list)
+    playbooks: list[dict[str, Any]] = field(default_factory=list)
+    earcons_enabled: bool = True
     enrolled_at: Optional[str] = None
 
 

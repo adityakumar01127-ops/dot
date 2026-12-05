@@ -26,7 +26,8 @@ TIER1_KINDS = frozenset({
     "type.text", "app.open", "url.open", "web.search", "media.play", "social.compose",
     "click", "double_click", "right_click",
     "key.press", "file.open", "file.reveal", "clipboard.write", "system.control",
-    "system.open_settings", "browser.play_first", "photos.select_first", "photos.share",
+    "system.open_settings", "browser.play_first", "browser.dom_click", "browser.dom_type",
+    "photos.select_first", "photos.share",
 })
 TIER2_KINDS = frozenset({
     "file.delete", "file.overwrite", "message.send", "email.send", "shell.exec",

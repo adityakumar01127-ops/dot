@@ -20,11 +20,13 @@ import re
 import time
 from typing import Callable, Optional, Sequence
 
+from .audio.earcons import play_earcon
 from .planner.agent import AgentLoop
 from .planner.providers import PlannerProvider, make_planner
 from .runtime import DotRuntime
 from .safety.tiers import ActionSpec
 from .security.memory import AdminBehaviorStore
+from .security.playbooks import PlaybookStore
 from .security.speaker_id import AdminAuthGate, SpeakerCheck
 from .security.touch_id import verify_device_owner
 from .security.vault import AdminVault
@@ -164,9 +166,10 @@ class VoiceIntentRouter:
         self.vault = vault
         self.auth_gate = auth_gate
         self.memory = memory or (AdminBehaviorStore(vault) if vault else None)
+        self.playbooks = PlaybookStore(vault) if vault else None
         self.samples_provider = samples_provider
         self._owner_verifier = owner_verifier
-        self.agent = AgentLoop(rt, planner or make_planner(), memory=self.memory)
+        self.agent = AgentLoop(rt, planner or make_planner(), memory=self.memory, playbooks=self.playbooks)
         self.followup_window_s = followup_window_s
         self.require_wake_when_dormant = require_wake_when_dormant
         self._active_until: float = 0.0
@@ -183,8 +186,18 @@ class VoiceIntentRouter:
         t.add_done_callback(self._bg_tasks.discard)
         return t
 
+    def _earcons_enabled(self) -> bool:
+        if self.vault is None:
+            return True
+        try:
+            return bool(self.vault.load().earcons_enabled)
+        except Exception:
+            return True
+
     def _on_client_state_change(self, state: str) -> None:
         if state in {"LISTENING", "INTERACT"}:
+            if state == "LISTENING":
+                play_earcon("wake", enabled=self._earcons_enabled())
             self.open_followup_window(max(self.followup_window_s, 12.0))
         elif state == "DORMANT":
             self.close_followup_window()
@@ -460,6 +473,9 @@ class VoiceIntentRouter:
 
         if self.vault is not None and goal:
             self.vault.record_audit(actor=chk.band, event="voice_command", speaker_score=chk.score, detail=goal)
+
+        if woke:
+            play_earcon("wake", enabled=self._earcons_enabled())
 
         if woke and (not command or command.lower().strip() in _INCOMPLETE_VERBS):
             verb_prompt = f"{command.title()} what? Listening…" if command else "Listening…"

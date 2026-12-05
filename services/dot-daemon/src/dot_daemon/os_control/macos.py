@@ -375,19 +375,47 @@ class MacOSAdapter:
             path.unlink(missing_ok=True)
 
     def observe_screen(self, include_screenshot: bool = True) -> ScreenState:
+        from .browser_bridge import extract_browser_dom_elements, is_browser_app
+        from .som import detect_visual_candidates, render_som_jpeg
+
         sw, sh = self.logical_screen_size()
         win = self.active_window()
         if include_screenshot:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                fut_el = pool.submit(self._collect_elements, 75, 8, win, (sw, sh))
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                fut_el = pool.submit(self._collect_elements, 55, 8, win, (sw, sh))
+                fut_dom = pool.submit(extract_browser_dom_elements, win.app_name, 101) if is_browser_app(win.app_name) else None
                 fut_shot = pool.submit(self._capture_screenshot_b64)
                 elements = fut_el.result()
-                b64, err = fut_shot.result()
+                dom_els = fut_dom.result() if fut_dom is not None else []
+                raw_b64, err = fut_shot.result()
         else:
             elements = self._collect_elements(info=win, screen_size=(sw, sh))
-            b64, err = None, None
-        return ScreenState(window=win, screen_width=sw, screen_height=sh,
-                           elements=elements, screenshot_jpeg_b64=b64, screenshot_error=err)
+            dom_els = extract_browser_dom_elements(win.app_name, 101) if is_browser_app(win.app_name) else []
+            raw_b64, err = None, None
+
+        if dom_els:
+            for offset, de in enumerate(dom_els, start=len(elements) + 1):
+                de.id = offset
+            elements = elements + dom_els
+
+        annotated_b64 = raw_b64
+        if raw_b64:
+            if not elements:
+                elements = detect_visual_candidates(raw_b64, sw, sh, start_id=1, max_boxes=22)
+            try:
+                annotated_b64 = render_som_jpeg(raw_b64, elements, sw, sh)
+            except Exception:
+                annotated_b64 = raw_b64
+
+        return ScreenState(
+            window=win,
+            screen_width=sw,
+            screen_height=sh,
+            elements=elements,
+            screenshot_jpeg_b64=annotated_b64,
+            raw_screenshot_jpeg_b64=raw_b64,
+            screenshot_error=err,
+        )
 
     # --- Quartz low-level input -------------------------------------------------
     def _mouse_click(self, x: int, y: int, button: str = "left", clicks: int = 1) -> None:
@@ -575,13 +603,51 @@ class MacOSAdapter:
             }
             subprocess.run(["open", urls.get(pane, urls["screen_recording"])], check=True, timeout=6)
             return f"opened System Settings ({pane})"
+        if k == "browser.dom_click":
+            from .browser_bridge import perform_browser_dom_action
+
+            return perform_browser_dom_action(self.active_window().app_name, dom_id=int(a["dom_id"]), action="click")
+        if k == "browser.dom_type":
+            from .browser_bridge import perform_browser_dom_action
+
+            txt = action.text if action.text is not None else str(a.get("text", ""))
+            return perform_browser_dom_action(
+                self.active_window().app_name,
+                dom_id=int(a["dom_id"]),
+                action="type",
+                text=txt,
+                clear=bool(a.get("clear", False)),
+                submit=bool(a.get("submit", False)),
+            )
         if k in {"click", "double_click", "right_click"}:
+            if k == "click" and a.get("dom_id") is not None:
+                from .browser_bridge import perform_browser_dom_action
+
+                try:
+                    return perform_browser_dom_action(self.active_window().app_name, dom_id=int(a["dom_id"]), action="click")
+                except Exception:
+                    pass  # Fall back cleanly to Quartz mouse click below
             x, y = int(a["x"]), int(a["y"])
             clicks = 2 if k == "double_click" else int(a.get("clicks", 1))
             btn = "right" if k == "right_click" else str(a.get("button", "left"))
             self._mouse_click(x, y, button=btn, clicks=clicks)
             return f"{k} @({x},{y})"
         if k == "type.text":
+            if a.get("dom_id") is not None:
+                from .browser_bridge import perform_browser_dom_action
+
+                txt = action.text if action.text is not None else str(a.get("text", ""))
+                try:
+                    return perform_browser_dom_action(
+                        self.active_window().app_name,
+                        dom_id=int(a["dom_id"]),
+                        action="type",
+                        text=txt,
+                        clear=bool(a.get("clear", False)),
+                        submit=bool(a.get("submit", False)),
+                    )
+                except Exception:
+                    pass  # Fall back cleanly to Quartz click + typing below
             if "x" in a and "y" in a and a["x"] is not None and a["y"] is not None:
                 self._mouse_click(int(a["x"]), int(a["y"]), clicks=1)
                 time.sleep(0.12)

@@ -35,10 +35,14 @@ class UIElement:
     width: int
     height: int
     value: Optional[str] = None
+    source: str = "ax"  # "ax" | "dom" | "som_visual"
+    dom_id: Optional[int] = None
+    is_password: bool = False
 
     def format_compact(self) -> str:
         val = f" val={self.value[:30]!r}" if self.value else ""
-        return f"[{self.id}] {self.role} {self.label!r}{val} @({self.x},{self.y} {self.width}x{self.height})"
+        src = f" [{self.source}]" if self.source != "ax" else ""
+        return f"[{self.id}]{src} {self.role} {self.label!r}{val} @({self.x},{self.y} {self.width}x{self.height})"
 
 
 @dataclass
@@ -48,6 +52,7 @@ class ScreenState:
     screen_height: int
     elements: list[UIElement] = field(default_factory=list)
     screenshot_jpeg_b64: Optional[str] = None
+    raw_screenshot_jpeg_b64: Optional[str] = None
     screenshot_error: Optional[str] = None
 
     def element_by_id(self, el_id: int) -> Optional[UIElement]:

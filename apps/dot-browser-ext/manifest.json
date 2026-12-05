@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Dot Browser DOM Bridge",
+  "version": "0.3.0",
+  "description": "Connects your browser tabs to your local Dot OS Agent (127.0.0.1:8765) for sub-second semantic DOM clicks & typing.",
+  "permissions": ["activeTab", "scripting", "tabs"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

@@ -28,6 +28,7 @@ socket.start();
 // Global kill switch & quick-interact card shortcuts forwarded from Rust.
 listen("dot://kill", () => hud.kill("hotkey"));
 listen("dot://interact", () => hud.toggleInteract());
+listen("dot://toggle-listen", () => hud.click());
 
 invoke<{ active: string | null; error: string | null }>("shortcut_status").then((s) => {
   if (s.error) console.error("dot: kill-switch hotkey problem:", s.error);

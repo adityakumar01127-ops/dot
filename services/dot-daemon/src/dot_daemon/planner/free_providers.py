@@ -19,9 +19,9 @@ _SCHEMA_GUIDE = (
     "\n\nReturn ONLY valid JSON matching StepPlan:\n"
     '{"thought": str, "status": "continue"|"done"|"ask_admin"|"cannot_complete", '
     '"hud_verb": str (2-5 words), "spoken_summary": str|null, "detail_message": str|null, '
-    '"choices": [str]|null, "needs_attention": bool, "learned_preference": str|null, '
+    '"choices": [str]|null, "needs_attention": bool, "learned_preference": str|null, "completed_milestone": int|null, '
     '"action": {"kind": "app.open"|"url.open"|"web.search"|"media.play"|"content.research_draft"|"social.compose"|"browser.play_first"|'
-    '"photos.select_first"|"photos.share"|"click"|"double_click"|"right_click"|'
+    '"browser.dom_click"|"browser.dom_type"|"photos.select_first"|"photos.share"|"click"|"double_click"|"right_click"|'
     '"type.text"|"key.press"|"scroll"|"wait"|"file.search"|"file.open"|"file.reveal"|'
     '"clipboard.read"|"clipboard.write"|"system.status"|"system.control"|'
     '"system.open_settings"|"shell.exec", '
@@ -233,6 +233,9 @@ def _normalize_step_plan_dict(data: Any) -> Any:
             action["share_method"] = action["method"]
         elif kind == "system.open_settings" and not action.get("settings_pane") and action.get("pane"):
             action["settings_pane"] = action["pane"]
+        elif kind in {"browser.dom_click", "browser.dom_type"}:
+            if action.get("element_id") is None and action.get("dom_id") is not None:
+                action["element_id"] = int(action["dom_id"])
         elif kind in {"click", "double_click", "right_click"}:
             if action.get("x_norm") is None and isinstance(action.get("x"), (int, float)) and 0 <= action["x"] <= 1000:
                 action["x_norm"] = int(round(action["x"]))

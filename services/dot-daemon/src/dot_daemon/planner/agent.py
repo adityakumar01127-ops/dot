@@ -7,13 +7,17 @@ import logging
 import re
 from typing import Optional
 
+from ..audio.earcons import play_earcon
 from ..modality import choose_modality
 from ..os_control.base import ScreenState, UIElement
+from ..os_control.som import compute_screen_diff, crop_zoom_jpeg, did_screen_change
 from ..runtime import DotRuntime
 from ..safety.tiers import ActionSpec
 from ..security.memory import AdminBehaviorStore
+from ..security.playbooks import PlaybookStore
 from ..trace import log_trace
 from .free_providers import free_setup_instructions
+from .milestones import MilestoneTracker
 from .providers import AllProvidersExhaustedError, PlannerConfigError, PlannerProvider
 from .schema import PlannedAction, StepPlan
 
@@ -74,13 +78,15 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
         if matched_el is None:
             matched_el = screen.nearest_element(x, y, radius_px=44)
 
-    os_role = matched_el.role if matched_el else None
+    os_role = ("password" if matched_el.is_password else matched_el.role) if matched_el else None
     label_parts = [p for p in [planned.target_label, matched_el.label if matched_el else None] if p]
     combined_label = " / ".join(dict.fromkeys(label_parts)) or hud_verb
 
     args: dict = {}
     if planned.require_confirmation:
         args["require_confirmation"] = True
+    if matched_el is not None and matched_el.source == "dom" and matched_el.dom_id is not None:
+        args["dom_id"] = int(matched_el.dom_id)
 
     k = planned.kind
     if k == "app.open":
@@ -105,6 +111,22 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
         args["method"] = (planned.share_method or "airdrop").strip()
     elif k == "system.open_settings":
         args["pane"] = (planned.settings_pane or "screen_recording").strip()
+    elif k == "browser.dom_click":
+        dom_id = matched_el.dom_id if (matched_el and matched_el.dom_id is not None) else planned.element_id
+        if dom_id is None:
+            raise ValueError("browser.dom_click requires element_id")
+        args["dom_id"] = int(dom_id)
+        if x is not None and y is not None:
+            args["x"], args["y"] = x, y
+    elif k == "browser.dom_type":
+        dom_id = matched_el.dom_id if (matched_el and matched_el.dom_id is not None) else planned.element_id
+        if dom_id is None:
+            raise ValueError("browser.dom_type requires element_id")
+        args["dom_id"] = int(dom_id)
+        if x is not None and y is not None:
+            args["x"], args["y"] = x, y
+        args["clear"] = bool(planned.clear_before_typing)
+        args["submit"] = bool(planned.submit_after_typing)
     elif k in {"click", "double_click", "right_click"}:
         if x is None or y is None:
             raise ValueError(f"{k} requires element_id or x_norm/y_norm")
@@ -153,11 +175,26 @@ async def _call_planner(
     history: list[str],
     conversation_context: list[str],
     admin_profile: str,
+    milestones_text: str = "",
 ) -> StepPlan:
     sig = inspect.signature(planner.plan_step)
+    kwargs: dict[str, str] = {}
     if "admin_profile" in sig.parameters:
-        return await planner.plan_step(goal, screen, history, conversation_context, admin_profile=admin_profile)
-    return await planner.plan_step(goal, screen, history, conversation_context)  # type: ignore[call-arg]
+        kwargs["admin_profile"] = admin_profile
+    if "milestones_text" in sig.parameters:
+        kwargs["milestones_text"] = milestones_text
+    return await planner.plan_step(goal, screen, history, conversation_context, **kwargs)  # type: ignore[call-arg]
+
+
+_DIFF_VERIFIED_KINDS = frozenset({
+    "click",
+    "double_click",
+    "right_click",
+    "type.text",
+    "key.press",
+    "browser.dom_click",
+    "browser.dom_type",
+})
 
 
 class AgentLoop:
@@ -166,6 +203,7 @@ class AgentLoop:
         rt: DotRuntime,
         planner: PlannerProvider,
         memory: Optional[AdminBehaviorStore] = None,
+        playbooks: Optional[PlaybookStore] = None,
         max_steps: int = MAX_STEPS,
         step_settle_s: float = 0.30,
         done_hold_s: float = 0.45,
@@ -173,10 +211,25 @@ class AgentLoop:
         self.rt = rt
         self.planner = planner
         self.memory = memory
+        if playbooks is not None:
+            self.playbooks: Optional[PlaybookStore] = playbooks
+        elif memory is not None and getattr(memory, "vault", None) is not None:
+            self.playbooks = PlaybookStore(memory.vault)
+        else:
+            self.playbooks = None
         self.max_steps = max_steps
         self.step_settle_s = step_settle_s
         self.done_hold_s = done_hold_s
         self.conversation_context: list[str] = []
+
+    def _earcons_enabled(self) -> bool:
+        vault = getattr(self.rt, "_vault", None) or (self.memory.vault if self.memory else None)
+        if vault is None:
+            return True
+        try:
+            return bool(vault.load().earcons_enabled)
+        except Exception:
+            return True
 
     async def _deliver_response(self, plan: StepPlan, input_source: str) -> str:
         """Deliver final or attention-seeking output via SmartModalityRouter.
@@ -215,7 +268,34 @@ class AgentLoop:
 
     async def run_goal(self, goal: str, input_source: str = "voice") -> str:
         """Execute an Admin goal across multiple screen observations. Returns outcome."""
+        if self.playbooks is not None:
+            matched_pb = self.playbooks.match(goal)
+            if matched_pb is not None:
+                log.info("replaying verified playbook %s for goal %r", matched_pb.get("id"), goal)
+                pb_res = await self.playbooks.replay(matched_pb, self.rt)
+                if pb_res == "done":
+                    play_earcon("done", enabled=self._earcons_enabled())
+                    self.conversation_context.append(f"Admin: {goal} -> Done (playbook {matched_pb.get('id')})")
+                    self.conversation_context = self.conversation_context[-8:]
+                    return await self._deliver_response(
+                        StepPlan(
+                            thought=f"Replayed verified playbook {matched_pb.get('id')}",
+                            status="done",
+                            hud_verb="Playbook complete",
+                            spoken_summary="Done.",
+                        ),
+                        input_source,
+                    )
+                if pb_res in {"denied", "aborted"}:
+                    return pb_res
+
         history: list[str] = []
+        executed_specs: list[ActionSpec] = []
+        tracker = MilestoneTracker.from_goal(goal)
+        milestone_warned = False
+        pending_diff_check: Optional[tuple[str, Optional[tuple[int, int]], str]] = None
+        consecutive_noop = 0
+        last_action_noop = False
         last_action_sig: Optional[tuple[str, str, str]] = None
         repeat_count = 0
         profile_txt = self.memory.prompt_profile_summary() if self.memory else ""
@@ -224,9 +304,67 @@ class AgentLoop:
 
         for step_idx in range(1, step_budget + 1):
             screen = await asyncio.to_thread(self.rt.router.adapter.observe_screen, True)
+            curr_raw = screen.raw_screenshot_jpeg_b64 or screen.screenshot_jpeg_b64
+
+            # Post-action perceptual pixel-diff verification (compares clean un-annotated screenshots)
+            if pending_diff_check is not None:
+                before_raw, focus_xy, prev_kind = pending_diff_check
+                pending_diff_check = None
+                if before_raw and curr_raw:
+                    g_mae, l_mae = compute_screen_diff(
+                        before_raw,
+                        curr_raw,
+                        focus_xy,
+                        (screen.screen_width, screen.screen_height),
+                    )
+                    changed = did_screen_change(g_mae, l_mae)
+                    log_trace(
+                        "screen_diff",
+                        step=step_idx,
+                        prev_kind=prev_kind,
+                        global_mae=g_mae,
+                        local_mae=l_mae,
+                        changed=changed,
+                    )
+                    if not changed:
+                        consecutive_noop += 1
+                        last_action_noop = True
+                        if consecutive_noop >= 2:
+                            log.warning("halting honestly after 2 consecutive no-effect UI actions (%s)", prev_kind)
+                            await self.rt.set_state(
+                                "INTERACT",
+                                label="Action had no effect",
+                                message=f"{prev_kind} produced no visible screen change after retrying with a 2× zoomed view. Please check window focus or complete this step.",
+                                choices=["Cancel"],
+                                attention=True,
+                            )
+                            return "interact_open"
+                        history.append(
+                            f"NO_SCREEN_CHANGE: {prev_kind} produced zero visual change (mae={g_mae}) — DO NOT claim done! "
+                            "Inspect the 2x zoomed crosshair crop or choose a different [id]/coordinate."
+                        )
+                        if focus_xy is not None:
+                            screen.screenshot_jpeg_b64 = crop_zoom_jpeg(
+                                curr_raw,
+                                focus_xy[0],
+                                focus_xy[1],
+                                screen.screen_width,
+                                screen.screen_height,
+                            )
+                    else:
+                        consecutive_noop = 0
+                        last_action_noop = False
+
+            milestones_txt = tracker.format_checklist() if tracker.is_multi_milestone else ""
             try:
                 plan: StepPlan = await _call_planner(
-                    self.planner, goal, screen, history, self.conversation_context, profile_txt
+                    self.planner,
+                    goal,
+                    screen,
+                    history,
+                    self.conversation_context,
+                    profile_txt,
+                    milestones_text=milestones_txt,
                 )
             except PlannerConfigError as e:
                 log.warning("planner not configured: %s", e)
@@ -279,13 +417,51 @@ class AgentLoop:
                 verb=plan.hud_verb,
                 thought=plan.thought,
                 spoken_summary=plan.spoken_summary,
+                completed_milestone=plan.completed_milestone,
                 action=plan.action.model_dump(exclude_none=True) if plan.action else None,
             )
 
             if plan.learned_preference and self.memory is not None:
                 self.memory.add_note(plan.learned_preference)
+            if plan.completed_milestone is not None:
+                tracker.mark_done(plan.completed_milestone)
 
             if plan.status == "done":
+                # Anti-lying guard: never accept bare status="done" right after a verified zero-change UI action!
+                if plan.action is None and last_action_noop:
+                    log.warning("blocked unverified status='done' after NO_SCREEN_CHANGE")
+                    await self.rt.set_state(
+                        "INTERACT",
+                        label="Not Verified",
+                        message="The last UI action caused no visible screen change, so Dot will not falsely mark this complete.",
+                        choices=["Cancel"],
+                        attention=True,
+                    )
+                    return "interact_open"
+
+                # Milestone checkpoint guard: prevent premature completion when compound sub-goals remain
+                if not tracker.can_finish_now(has_accompanying_action=plan.action is not None) and not milestone_warned:
+                    milestone_warned = True
+                    if plan.action is not None:
+                        try:
+                            spec = resolve_planned_action(plan.action, screen, plan.hud_verb)
+                            await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
+                            res = await self.rt.router.execute(spec, keep_acting=True)
+                            log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
+                            history.append(f"[{spec.kind}] -> {res.status} ({(res.detail or '')[:220]})")
+                            if res.status in {"denied", "aborted"}:
+                                return res.status
+                            if res.status == "ok":
+                                executed_specs.append(spec)
+                                tracker.advance_one()
+                        except Exception as e:
+                            history.append(f"invalid action ({e}) — retry with valid coordinates/args")
+                    pending_tail = "; ".join(tracker.unverified_tail[:3])
+                    history.append(
+                        f"MILESTONE_INCOMPLETE: remaining checkpoints not yet completed ({pending_tail}) — continue until all milestones are verified."
+                    )
+                    continue
+
                 # Execute an accompanying single-shot action before declaring done!
                 if plan.action is not None:
                     try:
@@ -297,12 +473,17 @@ class AgentLoop:
                     await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
                     res = await self.rt.router.execute(spec, keep_acting=True)
                     log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
-                    history.append(f"{plan.hud_verb} [{spec.kind}] -> {res.status} ({(res.detail or '')[:240]})")
+                    history.append(f"[{spec.kind}] -> {res.status} ({(res.detail or '')[:240]})")
                     if res.status in {"denied", "aborted"}:
                         log.info("goal stopped because step %d returned %s", step_idx, res.status)
                         return res.status
                     if res.status == "error":
                         continue
+                    executed_specs.append(spec)
+
+                if self.playbooks is not None and consecutive_noop == 0 and executed_specs:
+                    self.playbooks.record_verified_run(goal, executed_specs)
+                play_earcon("done", enabled=self._earcons_enabled())
                 summary_note = plan.spoken_summary or plan.detail_message or plan.hud_verb
                 self.conversation_context.append(f"Admin: {goal} -> Done ({summary_note[:100]})")
                 self.conversation_context = self.conversation_context[-8:]
@@ -331,12 +512,30 @@ class AgentLoop:
             log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
             # Record strictly factual primitive results (never the model's optimistic hud_verb!)
             # so the model must verify completion against the live screenshot instead of trusting past claims.
-            verify_note = " — verify visually on live screenshot before claiming done" if spec.kind in {"type.text", "click", "key.press"} else ""
+            verify_note = (
+                " — verify visually on live screenshot before claiming done"
+                if spec.kind in _DIFF_VERIFIED_KINDS
+                else ""
+            )
             history.append(f"[{spec.kind}] -> {res.status} ({(res.detail or '')[:220]}){verify_note}")
 
             if res.status in {"denied", "aborted"}:
                 log.info("goal stopped because step %d returned %s", step_idx, res.status)
                 return res.status
+
+            if res.status == "ok":
+                executed_specs.append(spec)
+                if spec.kind != "wait" and plan.completed_milestone is None and tracker.is_multi_milestone:
+                    tracker.advance_one()
+                if spec.kind in _DIFF_VERIFIED_KINDS and curr_raw:
+                    fx_fy: Optional[tuple[int, int]] = (
+                        (int(spec.args["x"]), int(spec.args["y"]))
+                        if "x" in spec.args and "y" in spec.args
+                        else None
+                    )
+                    pending_diff_check = (curr_raw, fx_fy, spec.kind)
+                else:
+                    last_action_noop = False
 
             # Bucket click coordinates to a 24px grid so jittery retries (e.g. @(357,787) vs @(353,784)) still break loops
             if spec.kind in {"click", "double_click", "right_click"} and "x" in spec.args and "y" in spec.args:

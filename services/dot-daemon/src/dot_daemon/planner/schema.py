@@ -14,6 +14,8 @@ ActionKind = Literal[
     "content.research_draft",
     "social.compose",
     "browser.play_first",
+    "browser.dom_click",
+    "browser.dom_type",
     "photos.select_first",
     "photos.share",
     "click",
@@ -147,6 +149,10 @@ class StepPlan(BaseModel):
     learned_preference: Optional[str] = Field(
         default=None,
         description="If the Admin stated a lasting personal preference or correction (e.g. 'Always open YouTube desktop app'), summarize it in one short sentence to remember.",
+    )
+    completed_milestone: Optional[int] = Field(
+        default=None,
+        description="1-based milestone number completed by or verified on this step (if milestones are listed).",
     )
     action: Optional[PlannedAction] = Field(
         default=None, description="Required when status == 'continue'; omit otherwise."

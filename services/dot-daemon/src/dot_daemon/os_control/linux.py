@@ -27,7 +27,15 @@ class LinuxAdapter:  # pragma: no cover - exercised on Linux
         return UINode(role="Window", title=self.active_window().title)
 
     def observe_screen(self, include_screenshot: bool = True) -> ScreenState:
-        return ScreenState(window=self.active_window(), screen_width=1920, screen_height=1080)
+        from .browser_bridge import BROWSER_HUB, parse_dom_nodes
+
+        win = self.active_window()
+        els = []
+        if BROWSER_HUB.has_connected_extension:
+            raw = BROWSER_HUB.request_from_worker_thread("dom.extract", {})
+            if isinstance(raw, str) and raw.startswith("["):
+                els = parse_dom_nodes(raw, start_id=1)
+        return ScreenState(window=win, screen_width=1920, screen_height=1080, elements=els)
 
     def perform(self, action: ActionSpec) -> str:
         if action.args.get("dry_run"):
@@ -85,6 +93,18 @@ class LinuxAdapter:  # pragma: no cover - exercised on Linux
             cmd = [app.lower()] if shutil.which(app.lower()) else ["xdg-open", app]
             subprocess.Popen(cmd)
             return f"opened {app}"
+        if k in {"browser.dom_click", "click"} and a.get("dom_id") is not None:
+            from .browser_bridge import perform_browser_dom_action
+
+            return perform_browser_dom_action("chrome", dom_id=int(a["dom_id"]), action="click")
+        if k in {"browser.dom_type", "type.text"} and a.get("dom_id") is not None:
+            from .browser_bridge import perform_browser_dom_action
+
+            txt = action.text if action.text is not None else str(a.get("text", ""))
+            return perform_browser_dom_action(
+                "chrome", dom_id=int(a["dom_id"]), action="type",
+                text=txt, clear=bool(a.get("clear", False)), submit=bool(a.get("submit", False)),
+            )
         if k == "wait":
             secs = max(0.1, min(float(a.get("seconds", 1.0)), 5.0))
             time.sleep(secs)

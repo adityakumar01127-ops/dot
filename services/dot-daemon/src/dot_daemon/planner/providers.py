@@ -61,11 +61,15 @@ CORE BEHAVIOR & PERSONALITY:
    - For Photos: use `photos.select_first` to open Photos & select the first photo, and `photos.share` (`share_method="airdrop"`) when asked to share via AirDrop ("Eardrop" in STT also means AirDrop!).
    - For desktop apps: use `kind="app.open"` with the plain app name.
    - Keep returning `status="continue"` until the live screen / step history confirms the full request is completed, then return `status="done"`.
-4. HYBRID GROUNDING:
-   - Prefer `element_id` from the numbered Accessibility Elements list (`[id] Role 'Label' @(x,y wxh)`) when listed.
-   - When targeting web canvases, thumbnails, or icons missing from the Accessibility Tree, inspect the live screenshot and provide `x_norm` (0..1000 left-to-right) and `y_norm` (0..1000 top-to-bottom).
+4. HYBRID GROUNDING (AX + BROWSER DOM + SET-OF-MARKS):
+   - Live screenshots carry numbered **Set-of-Marks `[id]` badges** matching the elements list:
+     • Standard AX elements (`[id] Role 'Label'`),
+     • `[dom]` live Browser DOM controls (`DOMButton`, `DOMInput`, `DOMLink`, `password`) — use `element_id` with `browser.dom_click`, `browser.dom_type`, `click`, or `type.text` for ~100ms exact React/web execution!
+     • `[som_visual]` detected visual regions on AX-blind canvases (`iPhone Mirroring`, remote video) — pick `element_id` directly from the amber `[id]` badge on the screenshot, or pass `x_norm`/`y_norm` (0..1000).
+   - If step history contains `NO_SCREEN_CHANGE`, your previous click/type missed or hit an unfocused region: inspect the 2× zoomed crosshair crop and choose a corrected `element_id` or `x_norm`/`y_norm` — NEVER return `status="done"` on `NO_SCREEN_CHANGE`!
+   - When a `MILESTONE CHECKLIST` is shown, set `completed_milestone` as each checkpoint completes and do not return `status="done"` until all checkpoints are verified.
 5. END-TO-END DEVICE TOOLS:
-   - `app.open`, `url.open`, `web.search`, `media.play`, `content.research_draft`, `social.compose`, `browser.play_first`, `photos.select_first`, `photos.share`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
+   - `app.open`, `url.open`, `web.search`, `media.play`, `content.research_draft`, `social.compose`, `browser.play_first`, `browser.dom_click`, `browser.dom_type`, `photos.select_first`, `photos.share`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
    - `file.search`, `file.open`, `file.reveal`, `clipboard.read`, `clipboard.write`, `system.status`, `system.control`, `system.open_settings`, and `shell.exec` (Tier 2).
 6. SMART ADMIN ATTENTION & SAFETY:
    - If the screen shows a login wall, 2FA/OTP prompt, CAPTCHA (NEVER attempt to solve or bypass a CAPTCHA!), or multiple ambiguous targets, return `status="ask_admin"`, `needs_attention=true`, a concise `spoken_summary` + `detail_message`, and 2–4 `choices` chips!
@@ -95,6 +99,7 @@ class PlannerProvider(Protocol):
         history: list[str],
         conversation_context: list[str],
         admin_profile: str = "",
+        milestones_text: str = "",
     ) -> StepPlan: ...
 
 
@@ -104,24 +109,27 @@ def build_step_prompt(
     history: list[str],
     conversation_context: list[str],
     admin_profile: str = "",
+    milestones_text: str = "",
 ) -> str:
-    el_lines = "\n".join(e.format_compact() for e in screen.elements[:65]) or "(empty — rely on live screenshot or native app/web/photos tools)"
+    el_lines = "\n".join(e.format_compact() for e in screen.elements[:70]) or "(empty — rely on live screenshot or native app/web/photos tools)"
     hist_lines = "\n".join(f"  {i + 1}. {h}" for i, h in enumerate(history[-8:])) or "  (none yet — this is step 1)"
     ctx_lines = "\n".join(f"  - {c}" for c in conversation_context[-5:]) or "  (none)"
     prof_lines = admin_profile.strip() or "- Default concise personal assistant."
+    milestone_block = f"MILESTONE CHECKLIST:\n{milestones_text}\n\n" if milestones_text.strip() else ""
     shot_note = (
-        f"Live screenshot attached (logical screen {screen.screen_width}x{screen.screen_height})."
+        f"Live Set-of-Marks annotated screenshot attached (logical screen {screen.screen_width}x{screen.screen_height})."
         if screen.screenshot_jpeg_b64
-        else f"No screenshot ({screen.screenshot_error or 'unavailable'}); prefer web.search / browser.play_first / photos.select_first / photos.share / AX elements."
+        else f"No screenshot ({screen.screenshot_error or 'unavailable'}); prefer web.search / browser.play_first / photos.select_first / photos.share / AX+DOM elements."
     )
     return (
         f"ADMIN PROFILE & LEARNED HABITS:\n{prof_lines}\n\n"
         f"ADMIN REQUEST: {goal}\n\n"
+        f"{milestone_block}"
         f"RECENT CONVERSATION:\n{ctx_lines}\n\n"
         f"STEPS TAKEN IN THIS TURN:\n{hist_lines}\n\n"
         f"CURRENT ACTIVE WINDOW: app={screen.window.app_name!r}, title={screen.window.title!r}\n"
         f"SCREEN INFO: {shot_note}\n\n"
-        f"ACCESSIBILITY ELEMENTS (logical px):\n{el_lines}\n\n"
+        f"GROUNDED UI ELEMENTS (AX + [dom] + [som_visual], logical px):\n{el_lines}\n\n"
         "Return the next StepPlan JSON."
     )
 
@@ -315,8 +323,9 @@ class GeminiPlanner:
         history: list[str],
         conversation_context: list[str],
         admin_profile: str = "",
+        milestones_text: str = "",
     ) -> StepPlan:
-        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile)
+        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text)
         abort_event = threading.Event()
         try:
             return await asyncio.to_thread(self._call_sync, prompt, screen.screenshot_jpeg_b64, abort_event)
@@ -375,10 +384,11 @@ class OpenAICompatiblePlanner:
         history: list[str],
         conversation_context: list[str],
         admin_profile: str = "",
+        milestones_text: str = "",
     ) -> StepPlan:
         import httpx
 
-        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile)
+        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text)
         headers = {"Authorization": f"Bearer {self.api_key}", **self.extra_headers}
         attach_image = bool(self.supports_vision and screen.screenshot_jpeg_b64)
         use_json_format = True
@@ -484,6 +494,7 @@ class FreeCascadePlanner:
         history: list[str],
         conversation_context: list[str],
         admin_profile: str,
+        milestones_text: str = "",
     ) -> Optional[StepPlan]:
         ckey = f"{ep.provider_id}:{ep.model}"
         if self._is_cool(ckey):
@@ -497,7 +508,7 @@ class FreeCascadePlanner:
             provider_label=ep.provider_id,
         )
         try:
-            plan = await planner.plan_step(goal, screen, history, conversation_context, admin_profile)
+            plan = await planner.plan_step(goal, screen, history, conversation_context, admin_profile, milestones_text)
             self.last_provider_used = ckey
             return plan
         except asyncio.CancelledError:
@@ -516,6 +527,7 @@ class FreeCascadePlanner:
         history: list[str],
         conversation_context: list[str],
         admin_profile: str = "",
+        milestones_text: str = "",
     ) -> StepPlan:
         had_any_ai = False
         last_err: Optional[Exception] = None
@@ -531,7 +543,7 @@ class FreeCascadePlanner:
                     continue
                 had_any_ai = True
                 tried_keys.add(f"{ep.provider_id}:{ep.model}")
-                plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile)
+                plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile, milestones_text)
                 if plan is not None:
                     return plan
 
@@ -541,7 +553,12 @@ class FreeCascadePlanner:
             had_any_ai = True
         else:
             try:
-                plan = await self.gemini.plan_step(goal, screen, history, conversation_context, admin_profile)
+                if milestones_text:
+                    plan = await self.gemini.plan_step(
+                        goal, screen, history, conversation_context, admin_profile, milestones_text=milestones_text
+                    )
+                else:
+                    plan = await self.gemini.plan_step(goal, screen, history, conversation_context, admin_profile)
                 self.last_provider_used = f"gemini:{self.gemini.last_model_used or self.gemini.model}"
                 return plan
             except PlannerConfigError:
@@ -564,7 +581,7 @@ class FreeCascadePlanner:
             if ckey in tried_keys:
                 continue
             had_any_ai = True
-            plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile)
+            plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile, milestones_text)
             if plan is not None:
                 return plan
 
@@ -573,7 +590,7 @@ class FreeCascadePlanner:
             local_eps = await discover_local_endpoints()
             for ep in local_eps:
                 had_any_ai = True
-                plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile)
+                plan = await self._run_endpoint(ep, goal, screen, history, conversation_context, admin_profile, milestones_text)
                 if plan is not None:
                     return plan
 

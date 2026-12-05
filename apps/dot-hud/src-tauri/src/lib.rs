@@ -164,6 +164,8 @@ pub fn run() {
             studio::studio_install_packages,
             studio::studio_daemon_action,
             studio::studio_open_permission,
+            studio::studio_get_autostart,
+            studio::studio_set_autostart,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -185,6 +187,10 @@ pub fn run() {
                     });
                 place(&win, Some(size_for_state(HudState::Dormant)), mid)?;
             }
+            if let Err(e) = studio::setup_system_tray(app.handle()) {
+                eprintln!("dot: system tray unavailable: {e}");
+            }
+            studio::start_daemon_watchdog(app.handle().clone());
             if studio::should_auto_open_studio(&studio::resolve_repo_root()) {
                 let _ = studio::open_studio_window(app.handle());
             }

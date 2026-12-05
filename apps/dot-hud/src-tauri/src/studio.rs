@@ -7,10 +7,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const TRACKED_KEYS: [&str; 4] = [
@@ -21,7 +25,10 @@ const TRACKED_KEYS: [&str; 4] = [
 ];
 
 #[derive(Default)]
-pub struct DaemonProcess(pub Mutex<Option<Child>>);
+pub struct DaemonProcess {
+    pub child: Mutex<Option<Child>>,
+    pub keep_alive: AtomicBool,
+}
 
 #[derive(Serialize, Clone)]
 pub struct KeyStatus {
@@ -39,6 +46,7 @@ pub struct EnvStatus {
     pub venv_ready: bool,
     pub env_exists: bool,
     pub daemon_running: bool,
+    pub autostart_enabled: bool,
     pub keys: Vec<KeyStatus>,
 }
 
@@ -239,6 +247,7 @@ pub fn studio_environment_status() -> EnvStatus {
         venv_ready: venv_dir.is_dir(),
         env_exists: env_path.exists(),
         daemon_running: is_daemon_port_open(),
+        autostart_enabled: studio_get_autostart(),
         keys,
     }
 }
@@ -312,7 +321,7 @@ pub fn studio_install_packages(app: AppHandle) -> Result<(), String> {
 }
 
 fn stop_existing_daemon(state: &DaemonProcess) {
-    if let Ok(mut guard) = state.0.lock() {
+    if let Ok(mut guard) = state.child.lock() {
         if let Some(mut child) = guard.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -329,6 +338,36 @@ fn stop_existing_daemon(state: &DaemonProcess) {
     }
 }
 
+pub fn spawn_daemon_process(app: &AppHandle, state: &DaemonProcess) -> Result<String, String> {
+    let uv = find_uv_binary()
+        .ok_or_else(|| "uv not found in PATH — install uv first.".to_string())?;
+    let daemon_dir = resolve_repo_root().join("services/dot-daemon");
+    let mut child = Command::new(&uv)
+        .args(["run", "python", "-m", "dot_daemon", "--voice", "--debug"])
+        .current_dir(&daemon_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start dot-daemon: {e}"))?;
+
+    if let Some(stderr) = child.stderr.take() {
+        let app_clone = app.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                let _ = app_clone.emit("studio://log", line);
+            }
+        });
+    }
+
+    if let Ok(mut guard) = state.child.lock() {
+        *guard = Some(child);
+    }
+    state.keep_alive.store(true, Ordering::Relaxed);
+    let _ = app.emit("studio://log", "Started Dot voice daemon on 127.0.0.1:8765.");
+    Ok("started".into())
+}
+
 #[tauri::command]
 pub fn studio_daemon_action(
     app: AppHandle,
@@ -337,11 +376,13 @@ pub fn studio_daemon_action(
 ) -> Result<String, String> {
     match action.as_str() {
         "stop" => {
+            state.keep_alive.store(false, Ordering::Relaxed);
             stop_existing_daemon(&state);
             let _ = app.emit("studio://log", "Stopped Dot daemon.");
             Ok("stopped".into())
         }
         "start" | "restart" => {
+            state.keep_alive.store(true, Ordering::Relaxed);
             if action == "restart" {
                 stop_existing_daemon(&state);
                 std::thread::sleep(Duration::from_millis(450));
@@ -349,36 +390,171 @@ pub fn studio_daemon_action(
                 let _ = app.emit("studio://log", "Dot daemon already running on 127.0.0.1:8765.");
                 return Ok("already_running".into());
             }
-
-            let uv = find_uv_binary()
-                .ok_or_else(|| "uv not found in PATH — install uv first.".to_string())?;
-            let daemon_dir = resolve_repo_root().join("services/dot-daemon");
-            let mut child = Command::new(&uv)
-                .args(["run", "python", "-m", "dot_daemon", "--voice", "--debug"])
-                .current_dir(&daemon_dir)
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("Failed to start dot-daemon: {e}"))?;
-
-            if let Some(stderr) = child.stderr.take() {
-                let app_clone = app.clone();
-                std::thread::spawn(move || {
-                    let reader = BufReader::new(stderr);
-                    for line in reader.lines().map_while(Result::ok) {
-                        let _ = app_clone.emit("studio://log", line);
-                    }
-                });
-            }
-
-            if let Ok(mut guard) = state.0.lock() {
-                *guard = Some(child);
-            }
-            let _ = app.emit("studio://log", "Started Dot voice daemon on 127.0.0.1:8765.");
-            Ok("started".into())
+            spawn_daemon_process(&app, &state)
         }
         other => Err(format!("Unsupported daemon action: {other}")),
     }
+}
+
+pub fn start_daemon_watchdog(app: AppHandle) {
+    if is_daemon_port_open() {
+        app.state::<DaemonProcess>().keep_alive.store(true, Ordering::Relaxed);
+    }
+    std::thread::spawn(move || {
+        let mut misses: u32 = 0;
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let state = app.state::<DaemonProcess>();
+            if !state.keep_alive.load(Ordering::Relaxed) {
+                misses = 0;
+                continue;
+            }
+            if is_daemon_port_open() {
+                misses = 0;
+                continue;
+            }
+            misses += 1;
+            if misses >= 3 {
+                misses = 0;
+                let _ = app.emit("studio://log", "Watchdog: Dot daemon offline — auto-restarting...");
+                let _ = spawn_daemon_process(&app, &state);
+            }
+        }
+    });
+}
+
+pub fn build_tray_rgba_16x16() -> Vec<u8> {
+    let mut buf = vec![0u8; 16 * 16 * 4];
+    for y in 0..16 {
+        for x in 0..16 {
+            let dx = x as f32 - 7.5;
+            let dy = y as f32 - 7.5;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let idx = (y * 16 + x) * 4;
+            if dist <= 5.2 {
+                // Crisp cobalt core (#1D4ED8)
+                buf[idx] = 29;
+                buf[idx + 1] = 78;
+                buf[idx + 2] = 216;
+                buf[idx + 3] = 255;
+            } else if dist <= 6.6 {
+                // Soft anti-aliased ring
+                buf[idx] = 255;
+                buf[idx + 1] = 255;
+                buf[idx + 2] = 255;
+                buf[idx + 3] = 210;
+            }
+        }
+    }
+    buf
+}
+
+pub fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
+    let i_studio = MenuItem::with_id(app, "open_studio", "Open Dot Studio", true, None::<&str>)?;
+    let i_listen = MenuItem::with_id(app, "toggle_listen", "Toggle Listening", true, None::<&str>)?;
+    let i_restart = MenuItem::with_id(app, "restart_daemon", "Restart Daemon", true, None::<&str>)?;
+    let i_quit = MenuItem::with_id(app, "quit_dot", "Quit Dot", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&i_studio, &i_listen, &i_restart, &i_quit])?;
+    let icon = Image::new_owned(build_tray_rgba_16x16(), 16, 16);
+
+    TrayIconBuilder::with_id("dot-tray")
+        .icon(icon)
+        .tooltip("Dot Autonomous OS Agent")
+        .menu(&menu)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "open_studio" => {
+                let _ = open_studio_window(app);
+            }
+            "toggle_listen" => {
+                let _ = app.emit("dot://toggle-listen", ());
+            }
+            "restart_daemon" => {
+                let state = app.state::<DaemonProcess>();
+                state.keep_alive.store(true, Ordering::Relaxed);
+                stop_existing_daemon(&state);
+                std::thread::sleep(Duration::from_millis(350));
+                let _ = spawn_daemon_process(app, &state);
+            }
+            "quit_dot" => {
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .build(app)?;
+    Ok(())
+}
+
+pub fn build_macos_launch_agent_plist(exe_path: &str, repo_root: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.dot.hud</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{exe_path}</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>DOT_ROOT</key>
+    <string>{repo_root}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#
+    )
+}
+
+fn autostart_file_path() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        let home = std::env::var("HOME").ok()?;
+        Some(PathBuf::from(home).join("Library/LaunchAgents/dev.dot.hud.plist"))
+    } else if cfg!(target_os = "windows") {
+        let appdata = std::env::var("APPDATA").ok()?;
+        Some(PathBuf::from(appdata).join("Microsoft/Windows/Start Menu/Programs/Startup/dot-hud.cmd"))
+    } else {
+        let home = std::env::var("HOME").ok()?;
+        Some(PathBuf::from(home).join(".config/autostart/dot.desktop"))
+    }
+}
+
+#[tauri::command]
+pub fn studio_get_autostart() -> bool {
+    autostart_file_path().map(|p| p.exists()).unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn studio_set_autostart(enabled: bool) -> Result<bool, String> {
+    let path = autostart_file_path().ok_or_else(|| "Unable to resolve autostart path".to_string())?;
+    if !enabled {
+        if path.exists() {
+            fs::remove_file(&path).map_err(|e| e.to_string())?;
+        }
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "dot-hud".to_string());
+    let root = resolve_repo_root().to_string_lossy().to_string();
+
+    let body = if cfg!(target_os = "macos") {
+        build_macos_launch_agent_plist(&exe, &root)
+    } else if cfg!(target_os = "windows") {
+        format!("@echo off\r\nset DOT_ROOT={root}\r\nstart \"\" \"{exe}\"\r\n")
+    } else {
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Dot HUD\nExec=env DOT_ROOT=\"{root}\" \"{exe}\"\nX-GNOME-Autostart-enabled=true\n"
+        )
+    };
+    fs::write(&path, body).map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -438,5 +614,22 @@ mod tests {
         assert!(merged.contains("GEMINI_API_KEY=AIza_updated"));
         assert!(merged.contains("OPENROUTER_API_KEY=sk-or-test"));
         assert!(merged.contains("DOT_BRAIN=auto"));
+    }
+
+    #[test]
+    fn builds_valid_macos_launch_agent_plist() {
+        let plist = build_macos_launch_agent_plist("/Applications/Dot.app/Contents/MacOS/dot-hud", "/Users/admin/dot");
+        assert!(plist.contains("<string>dev.dot.hud</string>"));
+        assert!(plist.contains("<string>/Applications/Dot.app/Contents/MacOS/dot-hud</string>"));
+        assert!(plist.contains("<string>/Users/admin/dot</string>"));
+        assert!(plist.contains("<key>RunAtLoad</key>"));
+    }
+
+    #[test]
+    fn tray_icon_rgba_buffer_has_valid_dimensions_and_opaque_core() {
+        let rgba = build_tray_rgba_16x16();
+        assert_eq!(rgba.len(), 16 * 16 * 4);
+        let center = (8 * 16 + 8) * 4;
+        assert_eq!(rgba[center + 3], 255);
     }
 }

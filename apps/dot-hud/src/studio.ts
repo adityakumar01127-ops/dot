@@ -15,7 +15,17 @@ interface EnvStatus {
   venv_ready: boolean;
   env_exists: boolean;
   daemon_running: boolean;
+  autostart_enabled?: boolean;
   keys: KeyStatus[];
+}
+
+interface PlaybookSummary {
+  id: string;
+  goal: string;
+  step_count: number;
+  steps_summary: string[];
+  runs: number;
+  updated_at?: string | null;
 }
 
 interface AdminSummary {
@@ -35,6 +45,9 @@ interface DaemonStatus {
   voice_enrolled: boolean;
   admin_count?: number;
   admins?: AdminSummary[];
+  earcons_enabled?: boolean;
+  playbook_count?: number;
+  browser_ext_connected?: boolean;
   stt_model: string;
   recent_events: Array<Record<string, unknown>>;
 }
@@ -45,6 +58,8 @@ const DEFAULT_PROMPTS = [
   "Confirm my identity so background videos are always ignored.",
 ];
 let enrollStep = 0;
+let currentEarconsEnabled = true;
+let currentAutostartEnabled = false;
 
 const DAEMON_BASE = "http://127.0.0.1:8765";
 
@@ -169,6 +184,65 @@ async function refreshAll() {
           )
           .join("")
       : `<div class="trace-item">No Admins enrolled yet. Enter a name above and record 3 short phrases to activate Admin-Only Voice Lock.</div>`;
+  }
+
+  // Update Playbooks & Preferences tab
+  currentEarconsEnabled = daemon?.earcons_enabled ?? true;
+  currentAutostartEnabled = Boolean(env.autostart_enabled);
+
+  const earconsStatus = document.getElementById("earcons-status");
+  if (earconsStatus) {
+    earconsStatus.className = `stat-val ${currentEarconsEnabled ? "ok" : "warn"}`;
+    earconsStatus.textContent = currentEarconsEnabled ? "Enabled ✓" : "Muted";
+  }
+
+  const autostartStatus = document.getElementById("autostart-status");
+  if (autostartStatus) {
+    autostartStatus.className = `stat-val ${currentAutostartEnabled ? "ok" : "warn"}`;
+    autostartStatus.textContent = currentAutostartEnabled ? "Enabled ✓" : "Off";
+  }
+
+  const bridgeStatus = document.getElementById("browser-bridge-status");
+  if (bridgeStatus) {
+    bridgeStatus.textContent = daemon?.browser_ext_connected
+      ? "MV3 Extension Connected ✓"
+      : env.os === "macos"
+        ? "macOS Zero-Install JS Bridge Active ✓"
+        : "Load apps/dot-browser-ext in Chrome/Edge";
+  }
+  const extHint = document.getElementById("browser-ext-hint");
+  if (extHint) {
+    extHint.textContent = `Extension folder: ${env.repo_root}/apps/dot-browser-ext (ws://127.0.0.1:8765/ws/browser)`;
+  }
+
+  const playbooksList = document.getElementById("playbooks-list");
+  if (playbooksList) {
+    let playbooks: PlaybookSummary[] = [];
+    if (env.daemon_running) {
+      try {
+        const pr = await fetch(`${DAEMON_BASE}/playbooks`);
+        if (pr.ok) {
+          const pd = await pr.json();
+          playbooks = pd.playbooks ?? [];
+        }
+      } catch {
+        // ignore transient offline
+      }
+    }
+    playbooksList.innerHTML = playbooks.length
+      ? playbooks
+          .map(
+            (pb) => `
+          <div class="perm-item">
+            <div>
+              <div class="perm-title">${pb.goal} <span class="stat-val ok">(${pb.step_count} steps • ${pb.runs}× run)</span></div>
+              <div class="perm-sub">${pb.steps_summary.join(" → ")}</div>
+            </div>
+            <button class="btn btn-ghost" data-remove-playbook="${pb.id}">Delete</button>
+          </div>`
+          )
+          .join("")
+      : `<div class="trace-item">No learned playbooks yet. Complete any clean 2+ step workflow and Dot will encrypt &amp; cache it automatically.</div>`;
   }
 
   // Update live activity panel
@@ -340,6 +414,49 @@ document.getElementById("admins-list")?.addEventListener("click", async (e) => {
     void refreshAll();
   } catch {
     syncEnrollUI("Failed to remove Admin — check daemon connection.");
+  }
+});
+
+// Playbooks & Preferences controls
+document.getElementById("btn-toggle-earcons")?.addEventListener("click", async () => {
+  try {
+    const next = !currentEarconsEnabled;
+    const r = await fetch(`${DAEMON_BASE}/settings/preferences`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ earcons_enabled: next }),
+    });
+    if (r.ok) {
+      currentEarconsEnabled = next;
+      appendLog(`Audio earcons ${next ? "enabled" : "muted"}.`);
+      void refreshAll();
+    }
+  } catch {
+    appendLog("Start the daemon first to update earcon settings.");
+  }
+});
+
+document.getElementById("btn-toggle-autostart")?.addEventListener("click", async () => {
+  try {
+    const next = !currentAutostartEnabled;
+    currentAutostartEnabled = await invoke<boolean>("studio_set_autostart", { enabled: next });
+    appendLog(`Launch at Login ${currentAutostartEnabled ? "enabled" : "disabled"}.`);
+    void refreshAll();
+  } catch (err) {
+    appendLog(`Autostart toggle error: ${err}`);
+  }
+});
+
+document.getElementById("playbooks-list")?.addEventListener("click", async (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-remove-playbook]");
+  const pbId = btn?.dataset.removePlaybook;
+  if (!pbId) return;
+  try {
+    await fetch(`${DAEMON_BASE}/playbooks/${encodeURIComponent(pbId)}`, { method: "DELETE" });
+    appendLog(`Deleted playbook ${pbId}.`);
+    void refreshAll();
+  } catch {
+    appendLog("Failed to delete playbook — check daemon connection.");
   }
 });
 

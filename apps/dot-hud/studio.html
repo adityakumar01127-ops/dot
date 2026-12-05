@@ -18,7 +18,8 @@
           <button class="nav-item" data-tab="permissions">2. OS Permissions</button>
           <button class="nav-item" data-tab="brains">3. AI Brains &amp; Keys</button>
           <button class="nav-item" data-tab="voice">4. Voice Lock &amp; Admins</button>
-          <button class="nav-item" data-tab="activity">5. Live Activity</button>
+          <button class="nav-item" data-tab="playbooks">5. Playbooks &amp; Prefs</button>
+          <button class="nav-item" data-tab="activity">6. Live Activity</button>
         </nav>
         <div class="sidebar-foot">
           <div class="status-row">
@@ -136,7 +137,41 @@
           <div class="perm-list" id="admins-list"></div>
         </section>
 
-        <!-- Tab 5: Daemon & Live Activity -->
+        <!-- Tab 5: Self-Learning Playbooks & Daily-Driver Preferences -->
+        <section class="panel" id="tab-playbooks">
+          <header class="panel-head">
+            <h1>Learned Playbooks &amp; Daily-Driver Preferences</h1>
+            <p>Dot automatically learns clean multi-step workflows inside encrypted <code>~/.dot/vault.enc</code> and replays them in ~1.5s while keeping Tier 2 <code>CONFIRM</code> gates active.</p>
+          </header>
+
+          <div class="perm-list" style="margin-bottom:18px;">
+            <div class="perm-item">
+              <div>
+                <div class="perm-title">Subtle Audio Earcons (Wake / Done / Confirm) — <span class="stat-val ok" id="earcons-status">Enabled ✓</span></div>
+                <div class="perm-sub">40ms gentle sine chirps so you know Dot heard you or finished without looking at the screen edge.</div>
+              </div>
+              <button class="btn btn-ghost" id="btn-toggle-earcons">Toggle Earcons</button>
+            </div>
+            <div class="perm-item">
+              <div>
+                <div class="perm-title">Launch Dot at Login — <span class="stat-val warn" id="autostart-status">Off</span></div>
+                <div class="perm-sub">Starts the floating edge dot + Menu-Bar icon automatically when you sign into your computer.</div>
+              </div>
+              <button class="btn btn-ghost" id="btn-toggle-autostart">Toggle Autostart</button>
+            </div>
+            <div class="perm-item">
+              <div>
+                <div class="perm-title">Browser DOM Bridge — <span class="stat-val ok" id="browser-bridge-status">macOS Native JS Active ✓</span></div>
+                <div class="perm-sub" id="browser-ext-hint">Optional cross-platform MV3 extension available at <code>apps/dot-browser-ext</code>.</div>
+              </div>
+            </div>
+          </div>
+
+          <h3 style="margin:14px 0 8px;font-size:14px;">Encrypted Procedural Playbooks</h3>
+          <div class="perm-list" id="playbooks-list"></div>
+        </section>
+
+        <!-- Tab 6: Daemon & Live Activity -->
         <section class="panel" id="tab-activity">
           <header class="panel-head">
             <h1>Live Activity &amp; Security</h1>
