@@ -547,7 +547,7 @@ sdist = { url = "https://files.pythonhosted.org/packages/a2/55/8f8cab2afd404cf57
 
 [[package]]
 name = "dot-daemon"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "dot-protocol" },
@@ -623,7 +623,7 @@ dev = [
 
 [[package]]
 name = "dot-protocol"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "../../packages/dot-protocol" }
 dependencies = [
     { name = "pydantic" },
