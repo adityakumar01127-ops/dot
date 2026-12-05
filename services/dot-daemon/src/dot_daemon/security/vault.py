@@ -40,6 +40,7 @@ def scrub_secrets(text: str) -> str:
 @dataclass
 class VaultData:
     voice_embeddings: list[list[float]] = field(default_factory=list)
+    admin_profiles: list[dict[str, Any]] = field(default_factory=list)
     pin_salt_hex: Optional[str] = None
     pin_hash_hex: Optional[str] = None
     preferred_apps: dict[str, str] = field(default_factory=dict)
@@ -171,16 +172,88 @@ class AdminVault:
         got = hashlib.scrypt(candidate.strip().encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=32)
         return hmac.compare_digest(got, expected)
 
-    # --- Voiceprint Enrollment -------------------------------------------------
+    # --- Voiceprint Enrollment (Single + Multi-Admin) --------------------------
+    def all_admin_profiles(self) -> list[dict[str, Any]]:
+        """Return all enrolled Admin profiles (auto-migrating legacy single voice_embeddings)."""
+        d = self.load()
+        if d.admin_profiles:
+            return [p for p in d.admin_profiles if p.get("embeddings")]
+        if d.voice_embeddings:
+            return [{
+                "id": "primary",
+                "name": "Primary Admin",
+                "embeddings": d.voice_embeddings,
+                "enrolled_at": d.enrolled_at,
+            }]
+        return []
+
+    def list_admins_public(self) -> list[dict[str, Any]]:
+        """Return non-secret summary of all enrolled Admins (no raw embeddings)."""
+        return [
+            {
+                "id": str(p.get("id", "primary")),
+                "name": str(p.get("name", "Admin")),
+                "phrases": len(p.get("embeddings") or []),
+                "enrolled_at": p.get("enrolled_at"),
+            }
+            for p in self.all_admin_profiles()
+        ]
+
     @property
     def is_voice_enrolled(self) -> bool:
-        return len(self.load().voice_embeddings) > 0
+        return len(self.all_admin_profiles()) > 0
 
-    def save_voice_embeddings(self, embeddings: list[list[float]]) -> None:
+    def save_voice_embeddings(self, embeddings: list[list[float]], name: str = "Primary Admin") -> dict[str, Any]:
+        """Save or replace the primary Admin voiceprint (backward-compatible)."""
+        return self.add_admin_profile(name=name, embeddings=embeddings, admin_id="primary")
+
+    def add_admin_profile(
+        self,
+        *,
+        name: str,
+        embeddings: list[list[float]],
+        admin_id: Optional[str] = None,
+    ) -> dict[str, Any]:
         d = self.load()
-        d.voice_embeddings = [list(map(float, e)) for e in embeddings]
-        d.enrolled_at = datetime.now(timezone.utc).isoformat()
+        # Preserve any legacy primary profile before switching to multi-admin list
+        if not d.admin_profiles and d.voice_embeddings and admin_id != "primary":
+            d.admin_profiles.append({
+                "id": "primary",
+                "name": "Primary Admin",
+                "embeddings": d.voice_embeddings,
+                "enrolled_at": d.enrolled_at,
+            })
+        clean_name = (name or "Admin").strip()[:40] or "Admin"
+        pid = admin_id or f"adm-{secrets.token_hex(4)}"
+        now = datetime.now(timezone.utc).isoformat()
+        clean_embs = [list(map(float, e)) for e in embeddings]
+        profile = {
+            "id": pid,
+            "name": clean_name,
+            "embeddings": clean_embs,
+            "enrolled_at": now,
+        }
+        d.admin_profiles = [p for p in d.admin_profiles if p.get("id") != pid]
+        d.admin_profiles.append(profile)
+        if pid == "primary" or not d.voice_embeddings:
+            d.voice_embeddings = clean_embs
+        d.enrolled_at = now
         self.save(d)
+        return {"id": pid, "name": clean_name, "phrases": len(clean_embs), "enrolled_at": now}
+
+    def remove_admin_profile(self, admin_id: str) -> bool:
+        d = self.load()
+        if not d.admin_profiles and d.voice_embeddings and admin_id == "primary":
+            d.voice_embeddings = []
+            self.save(d)
+            return True
+        before = len(d.admin_profiles)
+        d.admin_profiles = [p for p in d.admin_profiles if p.get("id") != admin_id]
+        if len(d.admin_profiles) == before:
+            return False
+        d.voice_embeddings = d.admin_profiles[0]["embeddings"] if d.admin_profiles else []
+        self.save(d)
+        return True
 
     # --- Audit Trail (never logs raw audio, video frames, or secrets) ----------
     def record_audit(

@@ -29,6 +29,7 @@ class SpeakerCheck:
     verified: bool
     band: SpeakerBand
     score: float
+    matched_admin: Optional[str] = None
 
 
 def compute_kaldi_fbank_80(samples: Sequence[float], sample_rate: int = 16_000):
@@ -167,30 +168,38 @@ class AdminAuthGate:
         return self._get_embedder()(samples)
 
     def verify_samples(self, samples: Sequence[float]) -> SpeakerCheck:
-        enrolled = self.vault.load().voice_embeddings
-        if not enrolled:
+        if not self.vault.is_voice_enrolled:
             return SpeakerCheck(verified=True, band="unenrolled", score=1.0)
 
         emb = self.extract_embedding(samples)
         return self.verify_embedding(emb)
 
     def verify_embedding(self, emb: Sequence[float]) -> SpeakerCheck:
-        enrolled = self.vault.load().voice_embeddings
-        if not enrolled:
+        profiles = self.vault.all_admin_profiles()
+        if not profiles:
             return SpeakerCheck(verified=True, band="unenrolled", score=1.0)
 
         norm_emb = l2_normalize(emb)
-        # Score against both individual enrollment templates and their L2 centroid
-        dim = len(enrolled[0])
-        centroid = l2_normalize([sum(e[i] for e in enrolled) / len(enrolled) for i in range(dim)])
-        best_single = max(cosine_sim(norm_emb, l2_normalize(e)) for e in enrolled)
-        centroid_score = cosine_sim(norm_emb, centroid)
-        score = 0.55 * centroid_score + 0.45 * best_single
+        best_score = -1.0
+        best_name: Optional[str] = None
+        for prof in profiles:
+            enrolled = prof.get("embeddings") or []
+            if not enrolled:
+                continue
+            dim = len(enrolled[0])
+            centroid = l2_normalize([sum(e[i] for e in enrolled) / len(enrolled) for i in range(dim)])
+            best_single = max(cosine_sim(norm_emb, l2_normalize(e)) for e in enrolled)
+            centroid_score = cosine_sim(norm_emb, centroid)
+            prof_score = 0.55 * centroid_score + 0.45 * best_single
+            if prof_score > best_score:
+                best_score = prof_score
+                best_name = str(prof.get("name") or "Admin")
 
+        score = best_score if best_score > -1.0 else 0.0
         if score >= self.admin_threshold or self.is_owner_recently_verified:
-            return SpeakerCheck(verified=True, band="admin", score=score)
+            return SpeakerCheck(verified=True, band="admin", score=score, matched_admin=best_name)
         if self.is_guest_active:
-            return SpeakerCheck(verified=True, band="guest", score=score)
+            return SpeakerCheck(verified=True, band="guest", score=score, matched_admin=best_name)
         if score >= self.uncertain_threshold:
-            return SpeakerCheck(verified=False, band="uncertain", score=score)
-        return SpeakerCheck(verified=False, band="stranger", score=score)
+            return SpeakerCheck(verified=False, band="uncertain", score=score, matched_admin=best_name)
+        return SpeakerCheck(verified=False, band="stranger", score=score, matched_admin=best_name)

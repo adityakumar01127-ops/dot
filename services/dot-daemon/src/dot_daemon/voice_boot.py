@@ -95,8 +95,32 @@ async def start_voice(rt: DotRuntime) -> asyncio.Task:
         followup_window_s=10.0,
         require_wake_when_dormant=True,
     )
-    pipeline = VoicePipeline(mic, prob, stt, rt.barge_in, intent_router.on_transcript, gate=vad_gate)
+
+    # Pre-STT Admin-only voice filter: when at least 1 Admin is enrolled (and not currently
+    # enrolling or in guest mode), drop YouTube/TV/stranger audio BEFORE Whisper runs!
+    def _pre_stt_admin_filter(samples: list[float]) -> bool:
+        if not vault.is_voice_enrolled:
+            return True
+        if intent_router._enroll_buffer is not None:
+            return True
+        if auth_gate.is_guest_active or auth_gate.is_owner_recently_verified:
+            return True
+        if len(samples) < 8_000:  # < 0.5s short wake/stop word -> let STT + full gate handle
+            return True
+        chk = auth_gate.verify_samples(samples)
+        if chk.band == "stranger":
+            log.info("pre-STT Silent Shield dropped non-admin/media audio (score=%.3f)", chk.score)
+            return False
+        return True
+
+    pipeline = VoicePipeline(
+        mic, prob, stt, rt.barge_in, intent_router.on_transcript,
+        gate=vad_gate, pre_stt_filter=_pre_stt_admin_filter,
+    )
     holder["pipe"] = pipeline
+    # Expose vault/auth_gate to FastAPI app for Dot Studio multi-admin onboarding endpoints
+    rt._vault = vault  # type: ignore[attr-defined]
+    rt._auth_gate = auth_gate  # type: ignore[attr-defined]
 
     batt_task = asyncio.create_task(_passive_battery_watcher(rt))
 

@@ -52,13 +52,15 @@ def _concat_samples(frames: list) -> list[float]:
 class VoicePipeline:
     def __init__(self, source: AudioSource, prob: SpeechProbability, stt: STT,
                  barge_in: BargeInController, on_transcript: OnTranscript,
-                 gate: Optional[VadGate] = None) -> None:
+                 gate: Optional[VadGate] = None,
+                 pre_stt_filter: Optional[Callable[[list[float]], bool]] = None) -> None:
         self.source = source
         self.prob = prob
         self.stt = stt
         self.barge_in = barge_in
         self.on_transcript = on_transcript
         self.gate = gate or VadGate()
+        self.pre_stt_filter = pre_stt_filter
         self.last_utterance_samples: list[float] = []
 
     def _in_echo_suppression(self, frame) -> bool:
@@ -109,6 +111,13 @@ class VoicePipeline:
         if not samples:
             return
         self.last_utterance_samples = samples
+        # Pre-STT Admin-Only Gate: reject YouTube/TV/stranger audio BEFORE burning Whisper GPU/CPU!
+        if self.pre_stt_filter is not None:
+            allowed = await asyncio.to_thread(self.pre_stt_filter, samples)
+            if not allowed:
+                if self.barge_in._get_state() == "LISTENING":
+                    await self.barge_in._set_state("DORMANT")
+                return
         t0 = time.monotonic()
         text, conf = await asyncio.to_thread(self.stt.transcribe, samples)
         dt_ms = int((time.monotonic() - t0) * 1000)

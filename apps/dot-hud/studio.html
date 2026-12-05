@@ -17,7 +17,8 @@
           <button class="nav-item active" data-tab="setup">1. Setup &amp; Packages</button>
           <button class="nav-item" data-tab="permissions">2. OS Permissions</button>
           <button class="nav-item" data-tab="brains">3. AI Brains &amp; Keys</button>
-          <button class="nav-item" data-tab="activity">4. Daemon &amp; Activity</button>
+          <button class="nav-item" data-tab="voice">4. Voice Lock &amp; Admins</button>
+          <button class="nav-item" data-tab="activity">5. Live Activity</button>
         </nav>
         <div class="sidebar-foot">
           <div class="status-row">
@@ -101,7 +102,41 @@
           <pre class="provider-out" id="provider-out">Click "Check Active Providers" once the daemon is running.</pre>
         </section>
 
-        <!-- Tab 4: Daemon & Live Activity -->
+        <!-- Tab 4: Voice Lock & Multi-Admin Onboarding -->
+        <section class="panel" id="tab-voice">
+          <header class="panel-head">
+            <h1>Admin Voice Lock &amp; Multi-Admin</h1>
+            <p>Once enrolled, Dot filters out YouTube/TV speakers and strangers <strong>before</strong> transcription — listening exclusively to enrolled Admin voices.</p>
+          </header>
+          <div class="stat-card" style="margin-bottom:16px;">
+            <div class="stat-label">Admin-Only Voice Filter</div>
+            <div class="stat-val" id="voice-lock-banner">Checking…</div>
+          </div>
+
+          <div class="enroll-card">
+            <h3>Enroll Primary or Additional Admin (3 Short Phrases)</h3>
+            <div class="key-row" style="margin-bottom:12px;">
+              <label>
+                <span>Admin Name</span>
+                <input type="text" id="enroll-name" value="Aditya" maxlength="40" placeholder="e.g. Aditya, Partner, Teammate" />
+              </label>
+            </div>
+            <div class="prompt-box">
+              <div class="stat-label" id="enroll-step-label">Phrase 1 of 3 — Click Record &amp; speak clearly:</div>
+              <div class="prompt-text" id="enroll-prompt-text">“Hey Dot, open my workspace and check updates.”</div>
+            </div>
+            <div class="action-bar">
+              <button class="btn btn-primary" id="btn-record-phrase">🎙 Record Phrase (3s)</button>
+              <button class="btn btn-ghost" id="btn-reset-enroll">Reset</button>
+            </div>
+            <div class="perm-sub" id="enroll-feedback">Make sure the daemon is online (green dot bottom-left), then click Record.</div>
+          </div>
+
+          <h3 style="margin:18px 0 8px;font-size:14px;">Enrolled Admins</h3>
+          <div class="perm-list" id="admins-list"></div>
+        </section>
+
+        <!-- Tab 5: Daemon & Live Activity -->
         <section class="panel" id="tab-activity">
           <header class="panel-head">
             <h1>Live Activity &amp; Security</h1>

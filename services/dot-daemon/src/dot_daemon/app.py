@@ -1,14 +1,17 @@
 """FastAPI app factory: /ws/hud (JSON-RPC over WebSocket) and /healthz."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import math
 import os
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Any, Optional
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
 from . import __version__
 from .runtime import DotRuntime
@@ -39,10 +42,35 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
         CORSMiddleware,
         allow_origins=[o for o in ALLOWED_ORIGINS if o is not None],
         allow_credentials=False,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["*"],
     )
     app.state.runtime = rt
+
+    enroll_sessions: dict[str, list[list[float]]] = {}
+
+    def _get_vault():
+        v = getattr(rt, "_vault", None)
+        if v is None:
+            from .security.vault import AdminVault
+
+            v = AdminVault()
+            rt._vault = v  # type: ignore[attr-defined]
+        return v
+
+    def _get_auth_gate():
+        g = getattr(rt, "_auth_gate", None)
+        if g is None:
+            from .security.speaker_id import AdminAuthGate
+
+            g = AdminAuthGate(_get_vault())
+            rt._auth_gate = g  # type: ignore[attr-defined]
+        return g
+
+    class EnrollCaptureRequest(BaseModel):
+        name: str = "Primary Admin"
+        duration_s: float = 3.2
+        reset: bool = False
 
     @app.get("/health")
     @app.get("/healthz")
@@ -61,10 +89,11 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
         except Exception as e:  # noqa: BLE001
             perms = {"error": str(e)}
         voice_enrolled = False
+        admins: list[dict[str, Any]] = []
         try:
-            from .security.vault import AdminVault
-
-            voice_enrolled = AdminVault().is_voice_enrolled
+            v = _get_vault()
+            admins = v.list_admins_public()
+            voice_enrolled = len(admins) > 0
         except Exception:
             pass
         recent_events: list[dict] = []
@@ -84,9 +113,88 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             "permissions": perms,
             "clients": len(rt.clients),
             "voice_enrolled": voice_enrolled,
+            "admin_count": len(admins),
+            "admins": admins,
             "stt_model": os.environ.get("DOT_STT_MODEL", "mlx-community/whisper-large-v3-turbo-q4"),
             "recent_events": recent_events,
         }
+
+    _ENROLL_PHRASES = [
+        "Hey Dot, open my workspace and check updates.",
+        "Hey Dot, Photos kholo aur pehli photo dikhao.",
+        "Mera device sirf meri aawaz se chalna chahiye.",
+    ]
+
+    @app.get("/voice/admins")
+    async def list_voice_admins() -> dict:
+        v = _get_vault()
+        admins = v.list_admins_public()
+        return {"enrolled": len(admins) > 0, "admins": admins, "prompts": _ENROLL_PHRASES}
+
+    @app.post("/voice/enroll/capture")
+    async def capture_enrollment_phrase(req: EnrollCaptureRequest) -> dict:
+        clean_name = req.name.strip()[:40] or "Primary Admin"
+        if req.reset:
+            enroll_sessions.pop(clean_name, None)
+
+        dur = max(1.5, min(float(req.duration_s), 5.0))
+
+        def _record_and_embed() -> tuple[list[float], float]:
+            import sounddevice as sd
+
+            sr = 16_000
+            frames = int(dur * sr)
+            rec = sd.rec(frames, samplerate=sr, channels=1, dtype="float32")
+            sd.wait()
+            samples = rec.reshape(-1).tolist()
+            rms = math.sqrt(sum(x * x for x in samples) / max(1, len(samples)))
+            if rms < 0.004:
+                raise ValueError("Audio too quiet — please speak clearly near your microphone.")
+            emb = _get_auth_gate().extract_embedding(samples)
+            return emb, rms
+
+        try:
+            emb, rms = await asyncio.to_thread(_record_and_embed)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Voice capture failed: {e}") from e
+
+        buf = enroll_sessions.setdefault(clean_name, [])
+        buf.append(emb)
+        step = len(buf)
+        if step < 3:
+            return {
+                "done": False,
+                "name": clean_name,
+                "step": step,
+                "total": 3,
+                "rms": round(rms, 4),
+                "next_prompt": _ENROLL_PHRASES[step],
+            }
+
+        v = _get_vault()
+        profile = v.add_admin_profile(name=clean_name, embeddings=buf)
+        v.record_audit(actor="admin", event="studio_admin_enrolled", detail=clean_name)
+        enroll_sessions.pop(clean_name, None)
+        return {
+            "done": True,
+            "name": clean_name,
+            "step": 3,
+            "total": 3,
+            "rms": round(rms, 4),
+            "admin": profile,
+            "admins": v.list_admins_public(),
+        }
+
+    @app.delete("/voice/admins/{admin_id}")
+    async def delete_voice_admin(admin_id: str) -> dict:
+        v = _get_vault()
+        removed = v.remove_admin_profile(admin_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"Admin {admin_id!r} not found")
+        v.record_audit(actor="admin", event="studio_admin_removed", detail=admin_id)
+        return {"ok": True, "admins": v.list_admins_public()}
 
     @app.get("/providers")
     async def providers() -> dict:

@@ -18,6 +18,13 @@ interface EnvStatus {
   keys: KeyStatus[];
 }
 
+interface AdminSummary {
+  id: string;
+  name: string;
+  phrases: number;
+  enrolled_at?: string | null;
+}
+
 interface DaemonStatus {
   ok: boolean;
   version: string;
@@ -26,9 +33,18 @@ interface DaemonStatus {
   permissions: Record<string, boolean | string>;
   clients: number;
   voice_enrolled: boolean;
+  admin_count?: number;
+  admins?: AdminSummary[];
   stt_model: string;
   recent_events: Array<Record<string, unknown>>;
 }
+
+const DEFAULT_PROMPTS = [
+  "Hey Dot, open my workspace and check updates.",
+  "Hey Dot, Photos kholo aur pehli photo dikhao.",
+  "Mera device sirf meri aawaz se chalna chahiye.",
+];
+let enrollStep = 0;
 
 const DAEMON_BASE = "http://127.0.0.1:8765";
 
@@ -125,13 +141,44 @@ async function refreshAll() {
       .join("");
   }
 
+  // Update Voice Lock & Multi-Admin tab
+  const voiceBanner = document.getElementById("voice-lock-banner");
+  if (voiceBanner) {
+    const count = daemon?.admin_count ?? (daemon?.voice_enrolled ? 1 : 0);
+    voiceBanner.className = `stat-val ${count > 0 ? "ok" : "warn"}`;
+    voiceBanner.textContent =
+      count > 0
+        ? `ACTIVE — Listening strictly to ${count} enrolled Admin${count > 1 ? "s" : ""} (pre-STT Silent Shield ON)`
+        : "UNENROLLED — Dot currently transcribes surrounding audio. Enroll below to lock to your voice.";
+  }
+
+  const adminsList = document.getElementById("admins-list");
+  if (adminsList) {
+    const admins = daemon?.admins ?? [];
+    adminsList.innerHTML = admins.length
+      ? admins
+          .map(
+            (a) => `
+          <div class="perm-item">
+            <div>
+              <div class="perm-title">${a.name} <span class="stat-val ok">(${a.phrases} phrases ✓)</span></div>
+              <div class="perm-sub">ID: ${a.id}${a.enrolled_at ? ` • Enrolled ${a.enrolled_at.slice(0, 10)}` : ""}</div>
+            </div>
+            <button class="btn btn-ghost" data-remove-admin="${a.id}">Remove</button>
+          </div>`
+          )
+          .join("")
+      : `<div class="trace-item">No Admins enrolled yet. Enter a name above and record 3 short phrases to activate Admin-Only Voice Lock.</div>`;
+  }
+
   // Update live activity panel
   const rtCards = document.getElementById("runtime-cards");
   if (rtCards) {
+    const count = daemon?.admin_count ?? (daemon?.voice_enrolled ? 1 : 0);
     rtCards.innerHTML = [
       ["HUD State", daemon?.state ?? "OFFLINE", Boolean(daemon)],
       ["OS Adapter", daemon?.adapter ?? env.os, Boolean(daemon)],
-      ["Admin Voice Lock", daemon?.voice_enrolled ? "Enrolled ✓" : "Unenrolled", Boolean(daemon?.voice_enrolled)],
+      ["Admin Voice Lock", count > 0 ? `Locked (${count} Admin${count > 1 ? "s" : ""}) ✓` : "Unenrolled", count > 0],
       ["Connected HUDs", String(daemon?.clients ?? 0), (daemon?.clients ?? 0) > 0],
     ]
       .map(
@@ -233,6 +280,66 @@ document.getElementById("btn-check-providers")?.addEventListener("click", async 
     out.textContent = JSON.stringify(data, null, 2);
   } catch {
     out.textContent = "Daemon is offline. Click Start in the bottom-left sidebar first.";
+  }
+});
+
+// Visual 3-Phrase Voice Enrollment Wizard & Multi-Admin removal
+function syncEnrollUI(feedback?: string) {
+  const stepEl = document.getElementById("enroll-step-label");
+  const promptEl = document.getElementById("enroll-prompt-text");
+  const fbEl = document.getElementById("enroll-feedback");
+  if (stepEl) stepEl.textContent = `Phrase ${Math.min(enrollStep + 1, 3)} of 3 — Click Record & speak clearly:`;
+  if (promptEl) promptEl.textContent = `“${DEFAULT_PROMPTS[Math.min(enrollStep, 2)]}”`;
+  if (fbEl && feedback !== undefined) fbEl.textContent = feedback;
+}
+
+document.getElementById("btn-reset-enroll")?.addEventListener("click", () => {
+  enrollStep = 0;
+  syncEnrollUI("Reset. Ready to record Phrase 1 of 3.");
+});
+
+document.getElementById("btn-record-phrase")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-record-phrase") as HTMLButtonElement;
+  const nameInput = document.getElementById("enroll-name") as HTMLInputElement;
+  const name = nameInput?.value.trim() || "Primary Admin";
+  btn.disabled = true;
+  btn.textContent = "🎙 Listening (3s) — Speak now…";
+  syncEnrollUI(`Recording Phrase ${enrollStep + 1}/3 for ${name}…`);
+  try {
+    const r = await fetch(`${DAEMON_BASE}/voice/enroll/capture`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, duration_s: 3.2, reset: enrollStep === 0 }),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      syncEnrollUI(`Try again: ${data.detail ?? "capture failed"}`);
+    } else if (data.done) {
+      enrollStep = 0;
+      syncEnrollUI(`✓ Enrolled "${name}" & encrypted in ~/.dot/vault.enc! Pre-STT Admin-Only Ears is now ACTIVE.`);
+      void refreshAll();
+    } else {
+      enrollStep = data.step;
+      syncEnrollUI(`Captured Phrase ${data.step}/3 ✓ (RMS ${data.rms}). Now click Record for Phrase ${data.step + 1}/3.`);
+    }
+  } catch {
+    syncEnrollUI("Daemon is offline — click Start in the bottom-left sidebar first.");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🎙 Record Phrase (3s)";
+  }
+});
+
+document.getElementById("admins-list")?.addEventListener("click", async (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-remove-admin]");
+  const adminId = btn?.dataset.removeAdmin;
+  if (!adminId) return;
+  try {
+    await fetch(`${DAEMON_BASE}/voice/admins/${encodeURIComponent(adminId)}`, { method: "DELETE" });
+    syncEnrollUI(`Removed Admin profile (${adminId}).`);
+    void refreshAll();
+  } catch {
+    syncEnrollUI("Failed to remove Admin — check daemon connection.");
   }
 });
 
