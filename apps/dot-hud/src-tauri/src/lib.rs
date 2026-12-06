@@ -190,6 +190,7 @@ pub fn run() {
             if let Err(e) = studio::setup_system_tray(app.handle()) {
                 eprintln!("dot: system tray unavailable: {e}");
             }
+            studio::auto_start_daemon_if_ready(app.handle());
             studio::start_daemon_watchdog(app.handle().clone());
             if studio::should_auto_open_studio(&studio::resolve_repo_root()) {
                 let _ = studio::open_studio_window(app.handle());

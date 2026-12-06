@@ -92,7 +92,32 @@ fn find_uv_binary() -> Option<String> {
             }
         }
     }
+    for sys_path in ["/opt/homebrew/bin/uv", "/usr/local/bin/uv"] {
+        if Path::new(sys_path).exists() {
+            return Some(sys_path.to_string());
+        }
+    }
     None
+}
+
+fn enriched_gui_path() -> String {
+    let cur = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".to_string());
+    if cfg!(target_os = "windows") {
+        return cur;
+    }
+    let mut extras: Vec<String> = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        extras.push(format!("{home}/.local/bin"));
+        extras.push(format!("{home}/.cargo/bin"));
+    }
+    extras.push("/opt/homebrew/bin".to_string());
+    extras.push("/usr/local/bin".to_string());
+    extras.push(cur);
+    extras.join(":")
+}
+
+pub fn is_environment_configured(root: &Path) -> bool {
+    root.join("services/dot-daemon/.venv").is_dir() && root.join(".env").exists()
 }
 
 /// Verify that an actual Dot daemon (not an unrelated service) is healthy on 127.0.0.1:8765.
@@ -339,12 +364,30 @@ fn stop_existing_daemon(state: &DaemonProcess) {
 }
 
 pub fn spawn_daemon_process(app: &AppHandle, state: &DaemonProcess) -> Result<String, String> {
-    let uv = find_uv_binary()
-        .ok_or_else(|| "uv not found in PATH — install uv first.".to_string())?;
-    let daemon_dir = resolve_repo_root().join("services/dot-daemon");
-    let mut child = Command::new(&uv)
-        .args(["run", "python", "-m", "dot_daemon", "--voice", "--debug"])
+    let root = resolve_repo_root();
+    let daemon_dir = root.join("services/dot-daemon");
+    let venv_py = if cfg!(target_os = "windows") {
+        daemon_dir.join(".venv/Scripts/python.exe")
+    } else {
+        daemon_dir.join(".venv/bin/python")
+    };
+
+    let mut cmd = if venv_py.exists() {
+        let mut c = Command::new(&venv_py);
+        c.args(["-m", "dot_daemon", "--voice", "--debug"]);
+        c
+    } else {
+        let uv = find_uv_binary()
+            .ok_or_else(|| "uv not found in PATH — install uv first.".to_string())?;
+        let mut c = Command::new(&uv);
+        c.args(["run", "python", "-m", "dot_daemon", "--voice", "--debug"]);
+        c
+    };
+
+    let mut child = cmd
         .current_dir(&daemon_dir)
+        .env("PATH", enriched_gui_path())
+        .env("DOT_ROOT", root.to_string_lossy().to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -366,6 +409,26 @@ pub fn spawn_daemon_process(app: &AppHandle, state: &DaemonProcess) -> Result<St
     state.keep_alive.store(true, Ordering::Relaxed);
     let _ = app.emit("studio://log", "Started Dot voice daemon on 127.0.0.1:8765.");
     Ok("started".into())
+}
+
+pub fn auto_start_daemon_if_ready(app: &AppHandle) {
+    let root = resolve_repo_root();
+    if is_daemon_port_open() {
+        app.state::<DaemonProcess>().keep_alive.store(true, Ordering::Relaxed);
+        return;
+    }
+    if !is_environment_configured(&root) {
+        return;
+    }
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let state = app_clone.state::<DaemonProcess>();
+        if !is_daemon_port_open() {
+            let _ = spawn_daemon_process(&app_clone, &state);
+        } else {
+            state.keep_alive.store(true, Ordering::Relaxed);
+        }
+    });
 }
 
 #[tauri::command]
@@ -476,6 +539,9 @@ pub fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = spawn_daemon_process(app, &state);
             }
             "quit_dot" => {
+                let state = app.state::<DaemonProcess>();
+                state.keep_alive.store(false, Ordering::Relaxed);
+                stop_existing_daemon(&state);
                 app.exit(0);
             }
             _ => {}
@@ -585,8 +651,8 @@ pub fn studio_open_permission(pane: String) -> Result<(), String> {
     }
 }
 
-pub fn should_auto_open_studio(_root: &Path) -> bool {
-    !is_daemon_port_open()
+pub fn should_auto_open_studio(root: &Path) -> bool {
+    !is_environment_configured(root)
 }
 
 #[cfg(test)]
@@ -631,5 +697,12 @@ mod tests {
         assert_eq!(rgba.len(), 16 * 16 * 4);
         let center = (8 * 16 + 8) * 4;
         assert_eq!(rgba[center + 3], 255);
+    }
+
+    #[test]
+    fn auto_open_studio_triggers_only_when_unconfigured() {
+        let missing = PathBuf::from("/nonexistent/dot/test/path");
+        assert!(!is_environment_configured(&missing));
+        assert!(should_auto_open_studio(&missing));
     }
 }
