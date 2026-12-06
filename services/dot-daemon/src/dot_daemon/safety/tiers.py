@@ -30,6 +30,7 @@ TIER1_KINDS = frozenset({
     "click", "double_click", "right_click",
     "key.press", "file.open", "file.reveal", "file.write", "clipboard.write", "system.control",
     "system.open_settings", "browser.play_first", "browser.dom_click", "browser.dom_type",
+    "browser.select_autocomplete",
     "photos.select_first", "photos.share",
 })
 TIER2_KINDS = frozenset({

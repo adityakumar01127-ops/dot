@@ -124,8 +124,8 @@ def test_browser_switch_tab_and_presentation_schema_and_budget() -> None:
     assert classify(ppt_spec) == Tier.T1
     assert ppt_spec.args["slide_count"] == 2
 
-    assert estimate_step_budget("Book train ticket from Delhi to Bihar on IRCTC") == 20
-    assert estimate_step_budget("Make a 2 page PPT on AI growth") == 20
+    assert estimate_step_budget("Book train ticket from Delhi to Bihar on IRCTC") == 24
+    assert estimate_step_budget("Make a 2 page PPT on AI growth") == 24
     assert estimate_step_budget("Open Notes") == 8
 
 

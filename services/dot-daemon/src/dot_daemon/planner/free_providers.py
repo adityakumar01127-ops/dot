@@ -23,7 +23,7 @@ _SCHEMA_GUIDE = (
     '"action": {"kind": "app.open"|"app.quit"|"url.open"|"web.search"|"web.deep_research"|"web.extract_page"|"media.play"|"presentation.create"|'
     '"document.create_docx"|"spreadsheet.create_xlsx"|"pdf.extract_text"|"calendar.create_event"|"reminder.create"|"notes.create"|'
     '"contacts.search"|"shortcuts.run"|"content.research_draft"|"social.compose"|"browser.switch_tab"|"browser.play_first"|'
-    '"browser.dom_click"|"browser.dom_type"|"photos.select_first"|"photos.share"|"click"|"double_click"|"right_click"|'
+    '"browser.dom_click"|"browser.dom_type"|"browser.select_autocomplete"|"photos.select_first"|"photos.share"|"click"|"double_click"|"right_click"|'
     '"type.text"|"key.press"|"scroll"|"wait"|"file.search"|"file.read"|"file.write"|"file.open"|"file.reveal"|'
     '"clipboard.read"|"clipboard.write"|"system.status"|"system.control"|'
     '"system.open_settings"|"shell.exec", '
@@ -34,7 +34,7 @@ _SCHEMA_GUIDE = (
     '"sort_recent": bool (for media.play: true for recent/latest/new video), '
     '"target_platform": "linkedin"|"x"|"email" (for content.research_draft or social.compose), '
     '"element_id": int, "x_norm": int (0..1000), "y_norm": int (0..1000), '
-    '"text": str, "clear_before_typing": bool, "submit_after_typing": bool, '
+    '"text": str, "select_option": str (for browser.select_autocomplete), "clear_before_typing": bool, "submit_after_typing": bool, '
     '"key": str, "modifiers": [str], "scroll_dy": int, "wait_seconds": float, '
     '"file_query": str, "file_path": str, "system_command": str, "system_value": int, '
     '"share_method": str, "settings_pane": str, "shell_command": str, '
@@ -267,9 +267,17 @@ def _normalize_step_plan_dict(data: Any) -> Any:
             action["share_method"] = action["method"]
         elif kind == "system.open_settings" and not action.get("settings_pane") and action.get("pane"):
             action["settings_pane"] = action["pane"]
-        elif kind in {"browser.dom_click", "browser.dom_type"}:
+        elif kind in {"browser.dom_click", "browser.dom_type", "browser.select_autocomplete"}:
             if action.get("element_id") is None and action.get("dom_id") is not None:
                 action["element_id"] = int(action["dom_id"])
+            if kind == "browser.select_autocomplete":
+                if not action.get("text") and action.get("query"):
+                    action["text"] = str(action["query"])
+                if not action.get("select_option"):
+                    for alias in ("option", "match", "station", "target_option"):
+                        if action.get(alias):
+                            action["select_option"] = str(action[alias])
+                            break
         elif kind in {"click", "double_click", "right_click"}:
             if action.get("x_norm") is None and isinstance(action.get("x"), (int, float)) and 0 <= action["x"] <= 1000:
                 action["x_norm"] = int(round(action["x"]))

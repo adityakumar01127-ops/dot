@@ -29,6 +29,7 @@ ActionKind = Literal[
     "browser.switch_tab",
     "browser.dom_click",
     "browser.dom_type",
+    "browser.select_autocomplete",
     "photos.select_first",
     "photos.share",
     "click",
@@ -112,6 +113,10 @@ class PlannedAction(BaseModel):
         description="Short human label of the UI target (e.g. 'Search input', 'Photo 1', 'Share button', 'Send').",
     )
     text: Optional[str] = Field(default=None, description="Text to type or copy to clipboard.")
+    select_option: Optional[str] = Field(
+        default=None,
+        description="For browser.select_autocomplete: full or partial dropdown option text/code to pick after typing `text` (e.g. 'PATNA JN - PNBE', 'NEW DELHI - NDLS').",
+    )
     clear_before_typing: Optional[bool] = Field(
         default=False, description="Select-all and delete existing text before typing."
     )

@@ -53,7 +53,7 @@ _BROWSER_APP_HINTS = ("safari", "chrome", "opera", "brave", "arc", "edge", "fire
 _INTERACTIVE_ROLES = frozenset({
     "AXButton", "AXTextField", "AXSearchField", "AXTextArea", "AXSecureTextField",
     "AXLink", "AXImage", "AXCell", "AXCheckBox", "AXRadioButton", "AXPopUpButton",
-    "AXMenuItem", "AXMenuButton", "AXTabGroup", "AXComboBox", "AXStaticText",
+    "AXMenuItem", "AXMenuButton", "AXTabGroup", "AXComboBox", "AXStaticText", "AXRow",
 })
 
 # macOS virtual keycodes (Carbon Events.h)
@@ -206,6 +206,64 @@ def _resolve_macos_target(raw: str) -> tuple[list[str], str]:
     return ["open", "-a", raw], raw
 
 
+def merge_prioritized_elements(
+    ax_els: list[UIElement],
+    dom_els: list[UIElement],
+    max_total: int = 60,
+) -> list[UIElement]:
+    """Place live `[dom]` controls first, append non-overlapping AX controls, and renumber 1..N."""
+    merged: list[UIElement] = list(dom_els)
+    for ax in ax_els:
+        if any(abs(ax.x - d.x) <= 18 and abs(ax.y - d.y) <= 18 for d in dom_els):
+            continue
+        merged.append(ax)
+        if len(merged) >= max_total:
+            break
+    out = merged[:max_total]
+    for idx, item in enumerate(out, start=1):
+        item.id = idx
+    return out
+
+
+def match_dropdown_element(
+    elements: list[UIElement],
+    match_text: str,
+    input_xy: Optional[tuple[int, int]] = None,
+) -> Optional[UIElement]:
+    """Pick the best autocomplete dropdown item matching `match_text` (excluding text inputs)."""
+    import re as _re
+
+    tokens = [t for t in _re.split(r"[^a-z0-9]+", match_text.lower()) if len(t) >= 2]
+    if not tokens:
+        return None
+    raw = match_text.lower().strip()
+    best: Optional[UIElement] = None
+    best_score = 0
+    for el in elements:
+        if el.role in {"AXTextField", "AXSearchField", "AXTextArea", "AXSecureTextField", "DOMInput", "password"}:
+            continue
+        if input_xy is not None and abs(el.x - input_xy[0]) <= 14 and abs(el.y - input_xy[1]) <= 14:
+            continue
+        lbl = (el.label or "").lower().strip()
+        if not lbl:
+            continue
+        score = 0
+        if lbl == raw:
+            score += 100
+        elif raw in lbl:
+            score += 55
+        matched_tokens = sum(1 for t in tokens if t in lbl)
+        if matched_tokens == 0:
+            continue
+        score += matched_tokens * 20
+        if el.role in {"DOMOption", "AXRow", "AXMenuItem", "AXStaticText", "AXCell"}:
+            score += 15
+        if score > best_score:
+            best_score = score
+            best = el
+    return best
+
+
 class MacOSAdapter:
     name = "macos"
 
@@ -324,14 +382,17 @@ class MacOSAdapter:
                 pass
         root = _ax_attr(AS, ax_app, AS.kAXFocusedWindowAttribute) or ax_app
         sw, sh = screen_size or self.logical_screen_size()
-        out: list[UIElement] = []
+        raw_items: list[tuple[int, UIElement]] = []
+        is_browser = any(h in (info.app_name or "").lower() for h in _BROWSER_APP_HINTS)
 
-        def visit(el: Any, depth: int, in_web_area: bool = False) -> None:
-            depth_cap = max(max_depth, 20) if in_web_area else max(max_depth, 10)
-            if len(out) >= max_items or depth > depth_cap:
+        def visit(el: Any, depth: int, in_web_area: bool = False, in_prio_box: bool = False) -> None:
+            depth_cap = max(max_depth, 22) if in_web_area else max(max_depth, 10)
+            if len(raw_items) >= max_items + 25 or depth > depth_cap:
                 return
             role = str(_ax_attr(AS, el, AS.kAXRoleAttribute) or "")
+            subrole = str(_ax_attr(AS, el, "AXSubrole") or "")
             now_in_web = in_web_area or (role == "AXWebArea")
+            now_prio = in_prio_box or role in {"AXList", "AXMenu", "AXSheet", "AXDialog"} or "Dialog" in subrole
             label_raw = (
                 _ax_attr(AS, el, AS.kAXTitleAttribute)
                 or _ax_attr(AS, el, AS.kAXDescriptionAttribute)
@@ -340,7 +401,8 @@ class MacOSAdapter:
             label = str(label_raw).strip() if label_raw else ""
             val_raw = _ax_attr(AS, el, AS.kAXValueAttribute)
             val = str(val_raw).strip() if isinstance(val_raw, (str, int, float)) and str(val_raw).strip() else None
-            skip_web_noise = now_in_web and role == "AXStaticText"
+            # Keep AXStaticText inside lists/menus/dialogs so Safari autocomplete options & modal alerts stay visible!
+            skip_web_noise = now_in_web and role == "AXStaticText" and not now_prio
             if (
                 not skip_web_noise
                 and role in _INTERACTIVE_ROLES
@@ -350,20 +412,30 @@ class MacOSAdapter:
                 if rect is not None:
                     cx, cy, w, h = rect
                     if 0 <= cx <= sw and 0 <= cy <= sh:
-                        out.append(UIElement(
-                            id=len(out) + 1,
-                            role=role,
-                            label=(label or role)[:80],
-                            x=cx, y=cy, width=w, height=h,
-                            value=val[:60] if val and role != "AXSecureTextField" else None,
+                        # Priority: 0 = modal/dropdown list item, 1 = web page control, 2 = browser chrome/toolbar
+                        prio = 0 if now_prio else (1 if (now_in_web or not is_browser) else 2)
+                        raw_items.append((
+                            prio,
+                            UIElement(
+                                id=0,
+                                role=role,
+                                label=(label or role)[:80],
+                                x=cx, y=cy, width=w, height=h,
+                                value=val[:60] if val and role != "AXSecureTextField" else None,
+                            ),
                         ))
-            child_cap = 80 if now_in_web else 60
+            child_cap = 90 if now_in_web else 60
             for child in (_ax_attr(AS, el, AS.kAXChildrenAttribute) or [])[:child_cap]:
-                if len(out) >= max_items:
+                if len(raw_items) >= max_items + 25:
                     break
-                visit(child, depth + 1, now_in_web)
+                visit(child, depth + 1, now_in_web, now_prio)
 
-        visit(root, 0, False)
+        visit(root, 0, False, False)
+        raw_items.sort(key=lambda pair: pair[0])
+        out: list[UIElement] = []
+        for idx, (_prio, item) in enumerate(raw_items[:max_items], start=1):
+            item.id = idx
+            out.append(item)
         return out
 
     def _capture_screenshot_b64(self) -> tuple[Optional[str], Optional[str]]:
@@ -416,9 +488,7 @@ class MacOSAdapter:
             raw_b64, err = None, None
 
         if dom_els:
-            for offset, de in enumerate(dom_els, start=len(elements) + 1):
-                de.id = offset
-            elements = elements + dom_els
+            elements = merge_prioritized_elements(elements, dom_els, max_total=60)
 
         annotated_b64 = raw_b64
         if raw_b64:
@@ -530,6 +600,69 @@ class MacOSAdapter:
             time.sleep(0.02)
         ev = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitLine, 2, int(dy), int(dx))
         Q.CGEventPost(Q.kCGHIDEventTap, ev)
+
+    def _select_autocomplete(self, a: dict[str, Any], query: str, select_option: str) -> str:
+        from .browser_bridge import click_matching_dom_option, perform_browser_dom_action
+
+        app_name = self.active_window().app_name
+        typed_via_dom = False
+        if a.get("dom_id") is not None:
+            try:
+                perform_browser_dom_action(
+                    app_name,
+                    dom_id=int(a["dom_id"]),
+                    action="type",
+                    text=query,
+                    clear=True,
+                    submit=False,
+                )
+                typed_via_dom = True
+            except Exception:
+                typed_via_dom = False
+
+        input_xy: Optional[tuple[int, int]] = None
+        if a.get("x") is not None and a.get("y") is not None:
+            input_xy = (int(a["x"]), int(a["y"]))
+
+        if not typed_via_dom:
+            if input_xy is not None:
+                self._mouse_click(input_xy[0], input_xy[1], clicks=1)
+                time.sleep(0.14)
+            self._key_press("a", ["cmd"])
+            time.sleep(0.04)
+            self._key_press("backspace")
+            time.sleep(0.05)
+            self._type_unicode(query)
+
+        # Wait for AJAX autocomplete suggestions to populate (~650ms)
+        time.sleep(0.65)
+
+        dom_picked = click_matching_dom_option(app_name, select_option)
+        if dom_picked:
+            return f"selected autocomplete {dom_picked!r}"
+
+        if select_option != query:
+            dom_picked_q = click_matching_dom_option(app_name, query)
+            if dom_picked_q:
+                return f"selected autocomplete {dom_picked_q!r}"
+
+        # Fallback: inspect live AX tree (works in Safari even without AppleScript JS!)
+        try:
+            ax_els = self._collect_elements(max_items=70, max_depth=14)
+            cand = match_dropdown_element(ax_els, select_option, input_xy=input_xy)
+            if cand is None and select_option != query:
+                cand = match_dropdown_element(ax_els, query, input_xy=input_xy)
+            if cand is not None:
+                self._mouse_click(cand.x, cand.y, clicks=1)
+                return f"selected autocomplete {cand.label!r} @({cand.x},{cand.y})"
+        except Exception:
+            pass
+
+        # Final keyboard fallback: select first dropdown option via Down + Return
+        self._key_press("down")
+        time.sleep(0.12)
+        self._key_press("return")
+        return f"typed {query!r} + selected top dropdown option"
 
     def perform(self, action: ActionSpec) -> str:
         if action.args.get("dry_run"):
@@ -754,10 +887,16 @@ class MacOSAdapter:
                     if txt:
                         self._type_unicode(txt)
                     if a.get("submit"):
-                        time.sleep(0.08)
+                        time.sleep(0.22)
                         self._key_press("return")
                     return f"typed {len(txt)} chars" + (" + Return" if a.get("submit") else "")
                 raise
+        if k == "browser.select_autocomplete":
+            txt = (action.text if action.text is not None else str(a.get("text", ""))).strip()
+            opt = str(a.get("select_option") or txt).strip()
+            if not txt:
+                raise ValueError("browser.select_autocomplete requires text")
+            return self._select_autocomplete(a, txt, opt)
         if k in {"click", "double_click", "right_click"}:
             if k == "click" and a.get("dom_id") is not None:
                 from .browser_bridge import perform_browser_dom_action
@@ -799,7 +938,7 @@ class MacOSAdapter:
             if txt:
                 self._type_unicode(txt)
             if a.get("submit"):
-                time.sleep(0.08)
+                time.sleep(0.22)
                 self._key_press("return")
             return f"typed {len(txt)} chars" + (" + Return" if a.get("submit") else "")
         if k == "key.press":

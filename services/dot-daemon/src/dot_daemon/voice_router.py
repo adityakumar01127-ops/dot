@@ -253,6 +253,8 @@ class VoiceIntentRouter:
         if lower == "cancel":
             self._pending_uncertain_goal = None
             self._enroll_buffer = None
+            if hasattr(self.agent, "clear_pending_workflow"):
+                self.agent.clear_pending_workflow()
             await self.rt.set_state("DORMANT")
             return
 

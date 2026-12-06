@@ -25,12 +25,24 @@ from .schema import PlannedAction, StepPlan
 log = logging.getLogger(__name__)
 
 MAX_STEPS = 8
-MAX_COMPOUND_STEPS = 20
+MAX_COMPOUND_STEPS = 24
 
 _COMPOUND_CUE_RE = re.compile(
     r"\b(and\s+then|after\s+that|copy\s*(?:and\s*)?paste|research.*(?:post|linkedin|email|x\b|ppt|presentation)|"
-    r"chatgpt.*linkedin|linkedin.*post|book\s+.*ticket|train\s+ticket|flight\s+ticket|irctc|makemytrip|"
-    r"fill\s+.*form|checkout|make\s+.*ppt|create\s+.*ppt|presentation|slides|powerpoint|keynote)\b",
+    r"chatgpt.*linkedin|linkedin.*post|book(?:ing)?\b|reserve|reservation|train\b|flight\b|hotel\b|bus\s+ticket|"
+    r"ticket|travel\b|from\s+[a-z]{2,}(?:\s+[a-z]{2,})?\s+to\s+[a-z]{2,}|irctc|confirmtkt|ixigo|makemytrip|redbus|cleartrip|"
+    r"fill\s+.*form|checkout|buy\s+|purchase|order\s+|apply\s+for|register\s+for|"
+    r"make\s+.*ppt|create\s+.*ppt|presentation|slides|powerpoint|keynote)\b",
+    re.IGNORECASE,
+)
+_RESUME_CUE_RE = re.compile(
+    r"^(?:continue(?:\s+\w+){0,3}|resume(?:\s+\w+){0,2}|go\s+ahead|proceed|done(?:\s*,?\s*continue)?|"
+    r"i\s+(?:have\s+)?(?:logged|signed)\s+in.*|retry(?:\s+page|\s+irctc)?|pr[ei]vious\s+task.*|finish\s+(?:it|the\s+task).*)$",
+    re.IGNORECASE,
+)
+_FRESH_COMMAND_START_RE = re.compile(
+    r"^(?:hey\s+dot\s*,?\s*)?(?:open|launch|start|quit|close|kill|play|watch|listen|volume|mute|unmute|"
+    r"create|make|generate|write|build|research|search\s+youtube|schedule|remind|delete|remove)\b",
     re.IGNORECASE,
 )
 _KNOWN_APPS_RE = re.compile(
@@ -64,6 +76,21 @@ def estimate_step_budget(goal: str, base_max: int = MAX_STEPS) -> int:
     if len(mentioned_apps) >= 2:
         return max(base_max, MAX_COMPOUND_STEPS)
     return base_max
+
+
+def merge_workflow_goal(pending_goal: Optional[str], incoming_goal: str) -> str:
+    """Merge Admin follow-up slot answers or 'Continue Booking' resume cues into an active paused workflow."""
+    inc = incoming_goal.strip()
+    if not pending_goal or not inc:
+        return inc
+    if _RESUME_CUE_RE.match(inc):
+        if inc.lower() in {"continue", "continue work", "continue booking", "resume", "go ahead", "proceed"}:
+            return pending_goal
+        return f"{pending_goal[:180]} | Admin update: {inc}"
+    words = inc.split()
+    if len(words) <= 14 and not _FRESH_COMMAND_START_RE.match(inc):
+        return f"{pending_goal[:180]} | Admin details: {inc}"
+    return inc
 
 
 def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb: str) -> ActionSpec:
@@ -187,6 +214,15 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
                 args["x"], args["y"] = x, y
         args["clear"] = bool(planned.clear_before_typing)
         args["submit"] = bool(planned.submit_after_typing)
+    elif k == "browser.select_autocomplete":
+        dom_id = matched_el.dom_id if (matched_el and matched_el.dom_id is not None) else None
+        if dom_id is not None:
+            args["dom_id"] = int(dom_id)
+        if x is not None and y is not None:
+            args["x"], args["y"] = x, y
+        if dom_id is None and (x is None or y is None):
+            raise ValueError("browser.select_autocomplete requires element_id or x_norm/y_norm")
+        args["select_option"] = (planned.select_option or planned.target_label or planned.text or "").strip()
     elif k in {"click", "double_click", "right_click"}:
         if x is None or y is None:
             raise ValueError(f"{k} requires element_id or x_norm/y_norm")
@@ -196,6 +232,15 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
             args["x"], args["y"] = x, y
         args["clear"] = bool(planned.clear_before_typing)
         args["submit"] = bool(planned.submit_after_typing)
+    elif k == "browser.select_autocomplete":
+        dom_id = matched_el.dom_id if (matched_el and matched_el.dom_id is not None) else None
+        if dom_id is not None:
+            args["dom_id"] = int(dom_id)
+        if x is not None and y is not None:
+            args["x"], args["y"] = x, y
+        if dom_id is None and (x is None or y is None):
+            raise ValueError("browser.select_autocomplete requires element_id or x_norm/y_norm")
+        args["select_option"] = (planned.select_option or planned.target_label or planned.text or "").strip()
     elif k == "key.press":
         args["key"] = (planned.key or "return").strip()
         if planned.modifiers:
@@ -276,6 +321,7 @@ _DIFF_VERIFIED_KINDS = frozenset({
     "key.press",
     "browser.dom_click",
     "browser.dom_type",
+    "browser.select_autocomplete",
 })
 
 
@@ -307,6 +353,10 @@ class AgentLoop:
         self.step_settle_s = step_settle_s
         self.done_hold_s = done_hold_s
         self.conversation_context: list[str] = []
+        self._pending_workflow_goal: Optional[str] = None
+
+    def clear_pending_workflow(self) -> None:
+        self._pending_workflow_goal = None
 
     async def _safe_set_acting(self, label: str) -> None:
         """Update HUD pill unless a foreground CONFIRM or INTERACT card is open during a headless job."""
@@ -360,6 +410,8 @@ class AgentLoop:
 
     async def run_goal(self, goal: str, input_source: str = "voice") -> str:
         """Execute an Admin goal across multiple screen observations. Returns outcome."""
+        if not self.headless:
+            goal = merge_workflow_goal(self._pending_workflow_goal, goal)
         if self.playbooks is not None:
             matched_pb = self.playbooks.match(goal)
             if matched_pb is not None:
@@ -367,6 +419,7 @@ class AgentLoop:
                 pb_res = await self.playbooks.replay(matched_pb, self.rt)
                 if pb_res == "done":
                     play_earcon("done", enabled=self._earcons_enabled())
+                    self._pending_workflow_goal = None
                     self.conversation_context.append(f"Admin: {goal} -> Done (playbook {matched_pb.get('id')})")
                     self.conversation_context = self.conversation_context[-8:]
                     return await self._deliver_response(
@@ -423,6 +476,7 @@ class AgentLoop:
                         last_action_noop = True
                         if consecutive_noop >= 4:
                             log.warning("halting honestly after 4 consecutive no-effect UI actions (%s)", prev_kind)
+                            self._pending_workflow_goal = goal
                             self.conversation_context.append(
                                 f"Admin: {goal} -> Stuck ({prev_kind} had no visual effect in {screen.window.app_name})"
                             )
@@ -430,8 +484,8 @@ class AgentLoop:
                             await self.rt.set_state(
                                 "INTERACT",
                                 label="Step needed help",
-                                message=f"{prev_kind} had no effect after {consecutive_noop} attempts in {screen.window.app_name or 'active app'}. Click the target field/button manually or clarify.",
-                                choices=["Cancel"],
+                                message=f"{prev_kind} had no effect after {consecutive_noop} attempts in {screen.window.app_name or 'active app'}. Dismiss any blocking popup/error or click the field, then tap Continue.",
+                                choices=["Continue", "Cancel"],
                                 attention=True,
                             )
                             return "interact_open"
@@ -579,6 +633,7 @@ class AgentLoop:
 
                 if self.playbooks is not None and consecutive_noop == 0 and executed_specs:
                     self.playbooks.record_verified_run(goal, executed_specs)
+                self._pending_workflow_goal = None
                 play_earcon("done", enabled=self._earcons_enabled())
                 summary_note = plan.spoken_summary or plan.detail_message or plan.hud_verb
                 self.conversation_context.append(f"Admin: {goal} -> Done ({summary_note[:160]})")
@@ -586,12 +641,14 @@ class AgentLoop:
                 return await self._deliver_response(plan, input_source)
 
             if plan.status == "ask_admin":
+                self._pending_workflow_goal = goal
                 q_note = plan.detail_message or plan.spoken_summary or plan.hud_verb
                 self.conversation_context.append(f"Admin: {goal} -> Dot asked: {q_note[:180]}")
                 self.conversation_context = self.conversation_context[-10:]
                 return await self._deliver_response(plan, input_source)
 
             if plan.status == "cannot_complete" or plan.action is None:
+                self._pending_workflow_goal = None
                 self.conversation_context.append(f"Admin: {goal} -> Blocked ({plan.thought[:140]})")
                 self.conversation_context = self.conversation_context[-10:]
                 return await self._deliver_response(plan, input_source)
@@ -616,6 +673,7 @@ class AgentLoop:
             history.append(f"[{spec.kind}] -> {res.status} ({_format_history_detail(res.detail or '', screen)}){verify_note}")
 
             if res.status in {"denied", "aborted"}:
+                self._pending_workflow_goal = None
                 log.info("goal stopped because step %d returned %s", step_idx, res.status)
                 return res.status
 
@@ -643,11 +701,12 @@ class AgentLoop:
                 repeat_count += 1
                 if repeat_count >= 2:
                     log.warning("breaking repeat loop on %s after %d identical executions", spec.kind, repeat_count + 1)
+                    self._pending_workflow_goal = goal
                     await self.rt.set_state(
                         "INTERACT",
                         label="Action repeated",
-                        message=f"Repeated {spec.kind} ({res.detail or 'no change'}) without progress. Please clarify or enable Screen Recording.",
-                        choices=["Open Screen Settings", "Cancel"],
+                        message=f"Repeated {spec.kind} ({res.detail or 'no change'}) without progress. Adjust on screen if needed, then tap Continue.",
+                        choices=["Continue", "Open Screen Settings", "Cancel"],
                         attention=True,
                     )
                     return "interact_open"
@@ -660,6 +719,16 @@ class AgentLoop:
             if self.step_settle_s > 0:
                 await asyncio.sleep(self.step_settle_s)
 
+        self._pending_workflow_goal = goal
         self.conversation_context.append(f"Admin: {goal} -> Reached max steps ({step_budget}) on {screen.window.app_name}")
         self.conversation_context = self.conversation_context[-10:]
+        if not self.headless and step_budget >= MAX_STEPS:
+            await self.rt.set_state(
+                "INTERACT",
+                label="Ready to continue",
+                message=f"Completed {step_budget} steps so far in {screen.window.app_name or 'browser'}. Tap Continue to finish the workflow.",
+                choices=["Continue", "Cancel"],
+                attention=True,
+            )
+            return "interact_open"
         return "max_steps"

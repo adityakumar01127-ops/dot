@@ -30,25 +30,41 @@ SUPPORTED_MACOS_BROWSERS: dict[str, str] = {
     "microsoft edge": "Microsoft Edge",
 }
 
-# Injected read-only DOM distiller: tags visible interactive controls with data-dot-id
+# Injected read-only DOM distiller: tags visible, un-occluded interactive controls with data-dot-id
 _EXTRACT_DOM_JS = r"""
 (function() {
-  var sel = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[contenteditable="true"]';
+  var sel = [
+    '[role="alert"]','.ui-toast-detail','.alert-danger',
+    '[role="option"]','li[class*="autocomplete"]','li[class*="option"]','.ui-autocomplete-list-item',
+    '[role="gridcell"]','.ui-datepicker td a',
+    'a[href]','button','input','textarea','select',
+    '[role="button"]','[role="link"]','[role="combobox"]','[role="tab"]','[role="menuitem"]','[contenteditable="true"]'
+  ].join(',');
   var nodes = document.querySelectorAll(sel);
-  var out = [];
-  var seq = 1;
+  var raw = [];
   var vw = window.innerWidth || 1280;
   var vh = window.innerHeight || 800;
   var sx = window.screenX || 0;
   var sy = (window.screenY || 0) + Math.max(0, (window.outerHeight || vh) - vh);
-  for (var i = 0; i < nodes.length && out.length < 55; i++) {
+  var modalSel = '[role="dialog"],[aria-modal="true"],.modal.show,.ui-dialog,.p-dialog,.cdk-overlay-pane';
+  for (var i = 0; i < nodes.length && raw.length < 75; i++) {
     var el = nodes[i];
     var r = el.getBoundingClientRect();
     if (r.width < 8 || r.height < 8) continue;
     if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
     var st = window.getComputedStyle(el);
     if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity || '1') < 0.05) continue;
+    var cx = Math.min(vw - 2, Math.max(2, Math.round(r.left + r.width / 2)));
+    var cy = Math.min(vh - 2, Math.max(2, Math.round(r.top + r.height / 2)));
+    var topHit = document.elementFromPoint(cx, cy);
+    if (topHit && topHit !== el && !el.contains(topHit) && !topHit.contains(el)) {
+      var hitModal = topHit.closest ? topHit.closest(modalSel + ',.ui-widget-overlay,.modal-backdrop,.p-dialog-mask') : null;
+      var myModal = el.closest ? el.closest(modalSel) : null;
+      if (hitModal && hitModal !== myModal) continue;
+    }
     var tag = (el.tagName || '').toLowerCase();
+    var roleAttr = ((el.getAttribute('role') || '') + '').toLowerCase();
+    var cls = ((el.className && typeof el.className === 'string') ? el.className : '').toLowerCase();
     var type = ((el.getAttribute('type') || '') + '').toLowerCase();
     var isPw = (tag === 'input' && type === 'password');
     var label = (
@@ -58,21 +74,21 @@ _EXTRACT_DOM_JS = r"""
       (el.innerText || '')
     ).replace(/\s+/g, ' ').trim().slice(0, 80);
     if (!label && tag !== 'input' && tag !== 'textarea' && !el.isContentEditable) continue;
-    var role = isPw ? 'password' : (tag === 'a' ? 'DOMLink' : (tag === 'input' || tag === 'textarea' || el.isContentEditable ? 'DOMInput' : 'DOMButton'));
+    var isAlert = (roleAttr === 'alert' || cls.indexOf('toast') !== -1 || cls.indexOf('alert-danger') !== -1);
+    var isOption = (roleAttr === 'option' || cls.indexOf('autocomplete') !== -1);
+    var inModal = Boolean(el.closest && el.closest(modalSel));
+    var role = isPw ? 'password' : (isAlert ? 'DOMAlert' : (isOption ? 'DOMOption' : (tag === 'a' ? 'DOMLink' : (tag === 'input' || tag === 'textarea' || el.isContentEditable ? 'DOMInput' : 'DOMButton'))));
     var val = (!isPw && typeof el.value === 'string' && el.value) ? el.value.slice(0, 50) : null;
-    el.setAttribute('data-dot-id', String(seq));
-    out.push({
-      dom_id: seq,
-      role: role,
-      label: label || role,
-      value: val,
-      is_password: isPw,
-      x: Math.round(sx + r.left + r.width / 2),
-      y: Math.round(sy + r.top + r.height / 2),
-      w: Math.round(r.width),
-      h: Math.round(r.height)
-    });
-    seq++;
+    var prio = (isAlert || isOption || inModal) ? 0 : 1;
+    raw.push({el: el, prio: prio, role: role, label: label || role, value: val, is_password: isPw, x: Math.round(sx + cx), y: Math.round(sy + cy), w: Math.round(r.width), h: Math.round(r.height)});
+  }
+  raw.sort(function(a, b) { return a.prio - b.prio; });
+  var out = [];
+  for (var j = 0; j < raw.length && out.length < 55; j++) {
+    var it = raw[j];
+    var id = j + 1;
+    it.el.setAttribute('data-dot-id', String(id));
+    out.push({dom_id: id, role: it.role, label: it.label, value: it.value, is_password: it.is_password, x: it.x, y: it.y, w: it.w, h: it.h});
   }
   return JSON.stringify(out);
 })()
@@ -349,3 +365,43 @@ def perform_browser_dom_action(
         if out and out.startswith("ERR:"):
             raise RuntimeError(f"DOM action failed ({out})")
     raise RuntimeError("Browser DOM bridge unavailable for active tab")
+
+
+def click_matching_dom_option(app_name: Optional[str], match_text: str) -> Optional[str]:
+    """Find and click a visible autocomplete dropdown option matching `match_text` via DOM."""
+    tokens = [t for t in re.split(r"[^a-z0-9]+", match_text.lower()) if len(t) >= 2]
+    if not tokens:
+        return None
+    payload = json.dumps({"tokens": tokens, "raw": match_text.lower().strip()})
+    js = (
+        "(function(p){"
+        "var sel='[role=\"option\"],li[class*=\"autocomplete\"],li[class*=\"option\"],.ui-autocomplete-list-item,[role=\"listbox\"] li,ul[class*=\"dropdown\"] li';"
+        "var nodes=document.querySelectorAll(sel);"
+        "var best=null,bestScore=-1;"
+        "for(var i=0;i<nodes.length;i++){"
+        "var el=nodes[i];var r=el.getBoundingClientRect();"
+        "if(r.width<8||r.height<8)continue;"
+        "var txt=((el.innerText||el.textContent||'')+'').replace(/\\s+/g,' ').trim();"
+        "if(!txt)continue;"
+        "var low=txt.toLowerCase();"
+        "var sc=0;"
+        "if(low===p.raw)sc+=100;"
+        "else if(low.indexOf(p.raw)!==-1)sc+=50;"
+        "for(var k=0;k<p.tokens.length;k++){if(low.indexOf(p.tokens[k])!==-1)sc+=15;}"
+        "if(sc>bestScore&&sc>0){bestScore=sc;best=el;}"
+        "}"
+        "if(!best)return '';"
+        "best.scrollIntoView({block:'nearest'});"
+        "best.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));"
+        "best.click();"
+        "return ((best.innerText||best.textContent||'')+'').replace(/\\s+/g,' ').trim().slice(0,70);"
+        f"}})({payload})"
+    )
+    ext_res = BROWSER_HUB.request_from_worker_thread("dom.eval", {"code": js})
+    if isinstance(ext_res, str) and ext_res.strip():
+        return ext_res.strip()
+    if app_name:
+        out = _run_macos_browser_js(app_name, js)
+        if out and out.strip():
+            return out.strip()
+    return None

@@ -60,11 +60,14 @@ CORE BEHAVIOR & HUMAN PERSONALITY:
    - **HIGH-LEVEL RESEARCH & SOCIAL POST WORKFLOWS:**
      - When the Admin asks to research a topic and prepare/post on LinkedIn or X (without explicitly demanding a specific external UI app), use the 2-step fast pipeline: Step 1 `content.research_draft` (`search_query="<topic>"`, `target_platform="linkedin"`), Step 2 `social.compose` (`target_platform="linkedin"` — opens LinkedIn composer and pastes the draft), then Step 3 `click` on the Post button with `require_confirmation=true` (Tier 2 gate — NEVER bypass confirmation!).
      - When the Admin explicitly says *"use ChatGPT..."* (or another specific app) to research and then post on LinkedIn, you have up to 20 steps: open ChatGPT, type & submit the prompt, `wait` (up to 8s) for generation to finish, copy the result, open LinkedIn composer (`social.compose` or `url.open`), paste (`cmd+v`), and set `require_confirmation=true` on the final Post click.
-   - **BROWSER TABS, BOOKINGS & WEB FORMS (CRITICAL):**
-     - To open or switch to an already-open browser tab (e.g. "Go to Cloud tab", "Open Claude tab"), use **`browser.switch_tab`** (`tab_query="<name>"`) — NEVER blindly click tiny `y=31` tab pixels!
-     - If the target website (like IRCTC, Claude, flights, shopping) is ALREADY open in the active browser window (`Safari`, `Opera`, `Chrome`, `Brave`), work directly in THAT browser window — NEVER call `app.open` to launch a different browser!
-     - On travel/ticket autocomplete fields (IRCTC From/To, flights), click or use `element_id` / `x_norm` + `y_norm` (0..1000!), type the city/station with `submit_after_typing=false`, and ALWAYS select the full station option with code (e.g. `NEW DELHI - NDLS`, `PATNA JN. - PNBE`) from the dropdown list (`down` + `return` or click dropdown item) before clicking `Search Trains`! If a Search button click has no effect, check if From/To still lacks a station code or needs scrolling/focus!
-     - Check `RECENT CONVERSATION` before asking the Admin for info they already gave (e.g. destination city `'Muzaffarpur'`), and understand mild STT homophones in context (`"complete the walk"` = `"complete the work"`, `"Mojapparpoor"` = `"Muzaffarpur"`). Never halt with `status="ask_admin"` unless truly waiting on OTP/CAPTCHA/login/ambiguous choice not in context!
+   - **BROWSER TABS, BOOKINGS & WEB FORMS (5-STAGE RELIABLE PLAYBOOK):**
+     - To switch to an already-open browser tab, use **`browser.switch_tab`** (`tab_query="<name>"`) — NEVER blindly click tiny `y=31` tab pixels!
+     - If the target site (IRCTC, ConfirmTkt, Ixigo, MakeMyTrip, shopping) is ALREADY open in the active browser (`Safari`, `Opera`, `Chrome`, `Brave`), work in THAT browser — NEVER call `app.open` for another browser!
+     - **Stage 1 (Modals & Server Errors First):** ALWAYS dismiss blocking modals/popups/language dialogs (`English`, `OK`, `Accept`, `Close`, `×`) BEFORE clicking blurred inputs behind them! If `DOMAlert` or the screenshot shows `504 Gateway Timeout`, `502`, or `Unable to perform this transaction`, DO NOT keep clicking the frozen modal — return `status="ask_admin"`, `needs_attention=true` explaining the site server error with `choices=["Retry Page", "Open ConfirmTkt", "Open Ixigo", "Cancel"]` (and if the Admin picks `"Open ConfirmTkt"` or `"Open Ixigo"`, open `https://www.confirmtkt.com/rbooking-d/` or `https://www.ixigo.com/trains` via `url.open`!).
+     - **Stage 2 (Atomic Autocomplete — CRITICAL):** On station, airport, city, or address autocomplete inputs (IRCTC From/To, flights, buses, hotels), ALWAYS use **`kind="browser.select_autocomplete"`** with `element_id` (or `x_norm`+`y_norm`), `text="<city/station>"` (e.g. `"New Delhi"`, `"Patna"`), and `select_option="<station + code>"` (e.g. `"NEW DELHI - NDLS"`, `"PATNA JN - PNBE"`). NEVER use raw `type.text` with `submit_after_typing=true` on AJAX autocomplete boxes!
+     - **Stage 3 (Smart Slot Check):** Check `ADMIN REQUEST` + `RECENT CONVERSATION` before asking for details already given (understand mild STT homophones like `"Mojapparpoor"` = `"Muzaffarpur"`). If Origin or Destination is missing, ask once; if Date is omitted on a booking, use today/tomorrow if requested or ask with `choices=["Tomorrow", "Today", "Pick Date"]`.
+     - **Stage 4 (Login / OTP / CAPTCHA Clean Handoff):** NEVER attempt to solve or bypass a CAPTCHA or guess passwords! Pause cleanly with `status="ask_admin"`, `needs_attention=true`, and `choices=["Continue Booking", "Cancel"]` so the Admin signs in / completes CAPTCHA in the browser and resumes in 1 click.
+     - **Stage 5 (Mandatory Tier 2 Payment Gate):** Always set `require_confirmation=true` before final payment or order submission.
      - Coordinates shown in `STEPS TAKEN IN THIS TURN` are already normalized `norm=(0..1000, 0..1000)`. Never inflate normalized coords!
    - For YouTube / Google search (when Admin only wants search results, not playback): use `web.search` (`search_site="youtube"`, `search_query="Godzilla"`).
    - `url.open` and `web.search` already open in the Admin's default browser — NEVER also launch Chrome unless the Admin explicitly asked for Chrome!
@@ -88,7 +91,7 @@ CORE BEHAVIOR & HUMAN PERSONALITY:
    - If step history contains `NO_SCREEN_CHANGE`, keep using the full live screenshot to see dropdowns, spinners, or validation errors and choose a different `[id]`, `scroll`, `wait`, or keyboard key (`tab`/`down`/`return`) — NEVER return `status="done"` right after `NO_SCREEN_CHANGE`!
    - When a `MILESTONE CHECKLIST` is shown, set `completed_milestone` as each checkpoint completes and do not return `status="done"` until all checkpoints are verified.
 5. END-TO-END DEVICE TOOLS:
-   - `app.open`, `app.quit`, `url.open`, `web.search`, `web.deep_research`, `web.extract_page`, `media.play`, `presentation.create`, `document.create_docx`, `spreadsheet.create_xlsx`, `pdf.extract_text`, `calendar.create_event`, `reminder.create`, `notes.create`, `contacts.search`, `shortcuts.run`, `content.research_draft`, `social.compose`, `browser.switch_tab`, `browser.play_first`, `browser.dom_click`, `browser.dom_type`, `photos.select_first`, `photos.share`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
+   - `app.open`, `app.quit`, `url.open`, `web.search`, `web.deep_research`, `web.extract_page`, `media.play`, `presentation.create`, `document.create_docx`, `spreadsheet.create_xlsx`, `pdf.extract_text`, `calendar.create_event`, `reminder.create`, `notes.create`, `contacts.search`, `shortcuts.run`, `content.research_draft`, `social.compose`, `browser.switch_tab`, `browser.play_first`, `browser.dom_click`, `browser.dom_type`, `browser.select_autocomplete`, `photos.select_first`, `photos.share`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
    - `file.search`, `file.read`, `file.write`, `file.open`, `file.reveal`, `clipboard.read`, `clipboard.write`, `system.status`, `system.control`, `system.open_settings`, and `shell.exec` (Tier 2).
 6. SMART ADMIN ATTENTION & SAFETY:
    - If the screen shows a login wall, 2FA/OTP prompt, CAPTCHA (NEVER attempt to solve or bypass a CAPTCHA!), or multiple ambiguous targets, return `status="ask_admin"`, `needs_attention=true`, a concise `spoken_summary` + `detail_message`, and 2–4 `choices` chips!
@@ -162,11 +165,11 @@ def build_step_prompt(
 # so Dot has an independent, high-RPD pool even when Gemini Flash hits 20/day free limits.
 FALLBACK_GEMINI_MODELS = (
     "gemini-3.5-flash-lite",
-    "gemma-4-26b-a4b-it",
-    "gemma-4-31b-it",
     "gemini-3.1-flash-lite",
-    "gemini-3.7-flash",
+    "gemma-4-26b-a4b-it",
     "gemini-3.8-flash",
+    "gemma-4-31b-it",
+    "gemini-3.7-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash",
 )
@@ -246,7 +249,7 @@ class GeminiPlanner:
 
             client = genai.Client(
                 api_key=key,
-                http_options={"timeout": 14000, "retry_options": {"attempts": 1}},
+                http_options={"timeout": 8500, "retry_options": {"attempts": 1}},
             )
             self._clients[key] = client
         return client
@@ -331,6 +334,8 @@ class GeminiPlanner:
                         log_trace("planner_err", provider="gemini", model=candidate, latency_ms=dt_ms, error=msg)
                         raise
 
+                    if kind == "transient":
+                        cd = max(cd, 90.0)
                     self._cooldown_until[ckey] = time.monotonic() + cd
                     if key_idx == 0:
                         self._cooldown_until[candidate] = time.monotonic() + cd
