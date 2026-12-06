@@ -23,6 +23,7 @@ from dot_daemon.safety.tiers import ActionSpec, Tier, classify
 
 def test_file_read_write_and_fast_walk_search_within_home(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     adapter = MacOSAdapter()
 
     # Write creates nested parent folders cleanly inside home
@@ -40,8 +41,9 @@ def test_file_read_write_and_fast_walk_search_within_home(tmp_path: Path, monkey
     assert "Physics,61" in read_out
 
     # Path traversal outside home is rejected deterministically
+    outside = tmp_path.parent / "dot_outside_evil.txt"
     with pytest.raises(ValueError):
-        adapter._file_write("/etc/evil.txt", "nope")
+        adapter._file_write(str(outside), "nope")
 
 
 def test_app_quit_and_file_actions_tiers_and_aliases() -> None:
