@@ -104,6 +104,8 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
     k = planned.kind
     if k == "app.open":
         args["app"] = (planned.app or planned.target_label or "").strip()
+    elif k == "app.quit":
+        args["app"] = (planned.app or planned.target_label or "").strip()
     elif k == "url.open":
         args["url"] = (planned.url or "").strip()
     elif k == "web.search":
@@ -206,6 +208,11 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
         args["seconds"] = float(planned.wait_seconds if planned.wait_seconds is not None else 1.2)
     elif k == "file.search":
         args["query"] = (planned.file_query or planned.text or "").strip()
+    elif k == "file.read":
+        args["path"] = (planned.file_path or planned.file_query or planned.text or "").strip()
+    elif k == "file.write":
+        args["path"] = (planned.file_path or "").strip()
+        args["text"] = planned.text or ""
     elif k in {"file.open", "file.reveal"}:
         args["path"] = (planned.file_path or "").strip()
     elif k == "clipboard.write":

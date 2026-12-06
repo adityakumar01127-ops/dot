@@ -555,6 +555,17 @@ class MacOSAdapter:
                     break
                 time.sleep(0.2)
             return f"opened {resolved}"
+        if k == "app.quit":
+            app = str(a.get("app", "")).strip()
+            if not app or "/" in app:
+                raise ValueError("app.quit requires a plain application name")
+            _cmd, resolved = _resolve_macos_target(app)
+            esc = resolved.replace("\\", "\\\\").replace('"', '\\"')
+            subprocess.run(
+                ["osascript", "-e", f'if application "{esc}" is running then tell application "{esc}" to quit'],
+                capture_output=True, text=True, timeout=6, check=False,
+            )
+            return f"quit {resolved}"
         if k == "url.open":
             url = str(a.get("url", "")).strip()
             if not url.startswith(("http://", "https://")):
@@ -805,6 +816,11 @@ class MacOSAdapter:
             return f"waited {secs:.1f}s"
         if k == "file.search":
             return self._file_search(str(a.get("query", "")), a.get("folder"))
+        if k == "file.read":
+            return self._file_read(str(a.get("path", "") or a.get("query", "")))
+        if k == "file.write":
+            txt = action.text if action.text is not None else str(a.get("text", ""))
+            return self._file_write(str(a.get("path", "")), txt)
         if k in {"file.open", "file.reveal"}:
             return self._file_open_or_reveal(str(a.get("path", "")), reveal=(k == "file.reveal"))
         if k == "clipboard.read":
@@ -937,40 +953,109 @@ class MacOSAdapter:
                     return "opened AirDrop share sheet"
         return f"opened Share menu ({method})"
 
-    def _safe_home_path(self, raw_path: str) -> Path:
+    def _safe_home_target(self, raw_path: str) -> Path:
         p = Path(raw_path).expanduser().resolve()
         home = Path.home().resolve()
         if p != home and home not in p.parents:
             raise ValueError(f"path must be inside {home}: {p}")
+        return p
+
+    def _safe_home_path(self, raw_path: str) -> Path:
+        p = self._safe_home_target(raw_path)
         if not p.exists():
             raise FileNotFoundError(str(p))
         return p
 
-    def _file_search(self, query: str, folder: Optional[str] = None) -> str:
-        q = query.strip().replace("'", "").replace('"', "")
-        roots = [Path.home() / "Downloads", Path.home() / "Desktop", Path.home() / "Documents"]
-        if folder:
-            cand = (Path.home() / folder.strip("/")).resolve()
-            if cand.exists() and Path.home().resolve() in cand.parents:
-                roots = [cand]
-        matches: list[Path] = []
+    def _file_read(self, raw_path_or_query: str) -> str:
+        raw = raw_path_or_query.strip()
+        if not raw:
+            raise ValueError("file.read requires path")
+        cand = Path(raw).expanduser()
+        if cand.is_file():
+            p = self._safe_home_path(str(cand))
+        else:
+            found = self._file_search(raw)
+            first = found.splitlines()[0].strip() if found and not found.startswith("no files") else ""
+            if not first:
+                raise FileNotFoundError(f"No file matching {raw!r} inside home directory")
+            p = self._safe_home_path(first)
+        text = p.read_text(encoding="utf-8", errors="replace")[:12_000]
+        try:
+            from ..blackboard import GLOBAL_BLACKBOARD
+
+            GLOBAL_BLACKBOARD.put(kind="file", title=f"Read: {p.name}", content=text, metadata={"path": str(p)})
+        except Exception:
+            pass
+        return f"read {p} ({len(text)} chars):\n{text[:3000]}"
+
+    def _file_write(self, raw_path: str, content: str) -> str:
+        if not raw_path.strip():
+            raise ValueError("file.write requires path")
+        p = self._safe_home_target(raw_path.strip())
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        try:
+            from ..blackboard import GLOBAL_BLACKBOARD
+
+            GLOBAL_BLACKBOARD.put(kind="file", title=f"Wrote: {p.name}", content=content[:2000], metadata={"path": str(p)})
+        except Exception:
+            pass
+        return f"wrote {len(content)} chars to {p}"
+
+    _SEARCH_SKIP_DIRS = frozenset({
+        "Library", "Applications", "Movies", "Music", "Pictures", "Public",
+        "node_modules", ".venv", "venv", "target", ".git", "__pycache__", "dist", "build",
+    })
+
+    def _fast_walk_matches(self, roots: list[Path], query_low: str, max_depth: int = 4) -> list[Path]:
+        hits: list[Path] = []
         for root in roots:
             if not root.is_dir():
                 continue
+            stack: list[tuple[Path, int]] = [(root, 0)]
+            while stack and len(hits) < 20:
+                cur, depth = stack.pop()
+                try:
+                    with os.scandir(cur) as it:
+                        for entry in it:
+                            name = entry.name
+                            if name.startswith(".") or name in self._SEARCH_SKIP_DIRS:
+                                continue
+                            if entry.is_file(follow_symlinks=False):
+                                if not query_low or query_low in name.lower():
+                                    hits.append(Path(entry.path))
+                            elif depth < max_depth and entry.is_dir(follow_symlinks=False):
+                                stack.append((Path(entry.path), depth + 1))
+                except OSError:
+                    continue
+        return hits
+
+    def _file_search(self, query: str, folder: Optional[str] = None) -> str:
+        q = query.strip().replace("'", "").replace('"', "")
+        home = Path.home()
+        roots = [home / "Desktop", home / "Documents", home / "Downloads", home]
+        if folder:
+            cand = (home / folder.strip("/")).resolve()
+            if cand.exists() and home.resolve() in cand.parents:
+                roots = [cand]
+        matches: list[Path] = []
+        # 1. Fast Spotlight index lookup across home directory (catches ~/Test/marks.csv too!)
+        if q:
             try:
-                if q:
-                    r = subprocess.run(
-                        ["mdfind", "-onlyin", str(root), f"kMDItemDisplayName == '*{q}*'cd"],
-                        capture_output=True, text=True, timeout=4, check=False,
-                    )
-                    for line in r.stdout.splitlines():
-                        p = Path(line.strip())
-                        if p.exists():
-                            matches.append(p)
-                else:
-                    matches.extend(sorted(root.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)[:8])
+                r = subprocess.run(
+                    ["mdfind", "-onlyin", str(roots[0] if folder else home), f"kMDItemDisplayName == '*{q}*'cd"],
+                    capture_output=True, text=True, timeout=3.0, check=False,
+                )
+                for line in r.stdout.splitlines():
+                    p = Path(line.strip())
+                    if p.is_file() and not any(part in self._SEARCH_SKIP_DIRS for part in p.parts):
+                        matches.append(p)
             except Exception:
-                continue
+                pass
+        # 2. Fast depth-bounded filesystem walk fallback (finds newly created folders before Spotlight indexes!)
+        if not matches:
+            walk_roots = roots if folder else [home / "Desktop", home / "Documents", home / "Downloads", home]
+            matches.extend(self._fast_walk_matches(walk_roots, q.lower(), max_depth=3 if not folder else 4))
         unique = list(dict.fromkeys(matches))
         unique.sort(key=lambda x: x.stat().st_mtime if x.exists() else 0, reverse=True)
         if not unique:

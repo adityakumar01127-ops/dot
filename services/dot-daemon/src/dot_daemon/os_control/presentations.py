@@ -53,13 +53,26 @@ def _strip_markdown(text: str) -> str:
     return " ".join(cleaned.split()).strip()
 
 
+_WIKI_NOISE_RE = re.compile(
+    r"\b(csv|json|xlsx|excel|docx|pptx?|html|download|file|dashboard|chart|website|portal|build|single|page|last\s+\d+\s+years?)\b",
+    re.IGNORECASE,
+)
+
+
+def clean_reference_query(topic: str) -> str:
+    cleaned = _WIKI_NOISE_RE.sub(" ", topic or "")
+    cleaned = " ".join(cleaned.split()).strip()
+    return cleaned or (topic or "").strip()
+
+
 def fetch_wikipedia_facts(topic: str, *, max_items: int = 3, timeout: float = 3.5) -> list[dict[str, str]]:
     """Fetch concise factual summaries from Wikipedia Search API (zero CAPTCHA)."""
     url = "https://en.wikipedia.org/w/api.php"
+    clean_q = clean_reference_query(topic)
     params = {
         "action": "query",
         "list": "search",
-        "srsearch": topic.strip(),
+        "srsearch": clean_q,
         "srlimit": str(max_items),
         "format": "json",
         "utf8": "1",

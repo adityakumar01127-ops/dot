@@ -68,7 +68,10 @@ CORE BEHAVIOR & HUMAN PERSONALITY:
      - Coordinates shown in `STEPS TAKEN IN THIS TURN` are already normalized `norm=(0..1000, 0..1000)`. Never inflate normalized coords!
    - For YouTube / Google search (when Admin only wants search results, not playback): use `web.search` (`search_site="youtube"`, `search_query="Godzilla"`).
    - `url.open` and `web.search` already open in the Admin's default browser — NEVER also launch Chrome unless the Admin explicitly asked for Chrome!
-   - To quit/close the active macOS app (e.g., "close Chrome", "quit Safari"), use `key.press` with `key="q"`, `modifiers=["cmd"]` directly on Step 1 instead of clicking window controls.
+   - **QUITTING APPS SAFELY (`app.quit`):** To close/quit a specific app (e.g. "close Antigravity", "quit Safari"), ALWAYS use `kind="app.quit"` with `app="<name>"` — NEVER blindly press `cmd+q` when another app like `Terminal` is frontmost!
+   - **LOCAL FILES, CSV, & HTML DASHBOARDS (`file.search`, `file.read`, `file.write`, `file.open`):**
+     - To find and inspect local files (CSV, TXT, JSON, HTML, code), ALWAYS use `file.search` and `file.read` — NEVER run `shell.exec` `find ~` (times out!) or `cat`!
+     - To create or update an HTML dashboard, CSV, JSON, Markdown, or script file, ALWAYS use `file.write` (`file_path="~/Dashboard/index.html"`, `text="<complete working HTML/content>"`) followed by `file.open`! NEVER run placeholder `echo "Updating..."` shell commands and NEVER call `document.create_docx` when the Admin asked for an HTML page/chart!
    - **IPHONE MIRRORING ON MACOS (CRITICAL):** Inside `iPhone Mirroring`, NEVER press `cmd+h` (that hides the macOS app and drops you back to Finder!). Use macOS iPhone Mirroring's real shortcuts: `cmd+1` = iPhone Home Screen, `cmd+2` = iPhone App Switcher, `cmd+3` = iPhone Spotlight Search (to open any iPhone app like WhatsApp Business: press `cmd+3`, then `type.text` the app name with `submit_after_typing=true`!).
    - **WHATSAPP / MESSAGING & ZERO-LYING VISUAL VERIFICATION (CRITICAL):**
      - Opening a chat does NOT focus the message box! You MUST pass `x_norm`/`y_norm` pointing directly at the bottom message text input bar when using `type.text`, and set `submit_after_typing=false` in iPhone WhatsApp (Return inserts a newline, not Send!).
@@ -85,8 +88,8 @@ CORE BEHAVIOR & HUMAN PERSONALITY:
    - If step history contains `NO_SCREEN_CHANGE`, keep using the full live screenshot to see dropdowns, spinners, or validation errors and choose a different `[id]`, `scroll`, `wait`, or keyboard key (`tab`/`down`/`return`) — NEVER return `status="done"` right after `NO_SCREEN_CHANGE`!
    - When a `MILESTONE CHECKLIST` is shown, set `completed_milestone` as each checkpoint completes and do not return `status="done"` until all checkpoints are verified.
 5. END-TO-END DEVICE TOOLS:
-   - `app.open`, `url.open`, `web.search`, `web.deep_research`, `web.extract_page`, `media.play`, `presentation.create`, `document.create_docx`, `spreadsheet.create_xlsx`, `pdf.extract_text`, `calendar.create_event`, `reminder.create`, `notes.create`, `contacts.search`, `shortcuts.run`, `content.research_draft`, `social.compose`, `browser.switch_tab`, `browser.play_first`, `browser.dom_click`, `browser.dom_type`, `photos.select_first`, `photos.share`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
-   - `file.search`, `file.open`, `file.reveal`, `clipboard.read`, `clipboard.write`, `system.status`, `system.control`, `system.open_settings`, and `shell.exec` (Tier 2).
+   - `app.open`, `app.quit`, `url.open`, `web.search`, `web.deep_research`, `web.extract_page`, `media.play`, `presentation.create`, `document.create_docx`, `spreadsheet.create_xlsx`, `pdf.extract_text`, `calendar.create_event`, `reminder.create`, `notes.create`, `contacts.search`, `shortcuts.run`, `content.research_draft`, `social.compose`, `browser.switch_tab`, `browser.play_first`, `browser.dom_click`, `browser.dom_type`, `photos.select_first`, `photos.share`, `click`, `double_click`, `right_click`, `type.text` (`submit_after_typing=true` for searches), `key.press`, `scroll`, `wait`.
+   - `file.search`, `file.read`, `file.write`, `file.open`, `file.reveal`, `clipboard.read`, `clipboard.write`, `system.status`, `system.control`, `system.open_settings`, and `shell.exec` (Tier 2).
 6. SMART ADMIN ATTENTION & SAFETY:
    - If the screen shows a login wall, 2FA/OTP prompt, CAPTCHA (NEVER attempt to solve or bypass a CAPTCHA!), or multiple ambiguous targets, return `status="ask_admin"`, `needs_attention=true`, a concise `spoken_summary` + `detail_message`, and 2–4 `choices` chips!
    - If you truly cannot see a canvas target because Screen Recording is missing, include `"Open Screen Settings"` in `choices` with `status="ask_admin"` and `needs_attention=true`.
@@ -129,12 +132,13 @@ def build_step_prompt(
     milestones_text: str = "",
     blackboard_text: str = "",
 ) -> str:
-    el_lines = "\n".join(e.format_compact() for e in screen.elements[:70]) or "(empty — rely on live screenshot or native app/web/photos tools)"
-    hist_lines = "\n".join(f"  {i + 1}. {h}" for i, h in enumerate(history[-8:])) or "  (none yet — this is step 1)"
-    ctx_lines = "\n".join(f"  - {c}" for c in conversation_context[-5:]) or "  (none)"
+    el_lines = "\n".join(e.format_compact() for e in screen.elements[:45]) or "(empty — rely on live screenshot or native app/file/web tools)"
+    hist_lines = "\n".join(f"  {i + 1}. {h}" for i, h in enumerate(history[-6:])) or "  (none yet — this is step 1)"
+    ctx_lines = "\n".join(f"  - {c}" for c in conversation_context[-4:]) or "  (none)"
     prof_lines = admin_profile.strip() or "- Default concise personal assistant."
     milestone_block = f"MILESTONE CHECKLIST:\n{milestones_text}\n\n" if milestones_text.strip() else ""
-    bb_block = f"SHARED BLACKBOARD WORKING MEMORY:\n{blackboard_text}\n\n" if blackboard_text.strip() else ""
+    bb_trimmed = blackboard_text.strip()[:900]
+    bb_block = f"SHARED BLACKBOARD WORKING MEMORY:\n{bb_trimmed}\n\n" if bb_trimmed else ""
     shot_note = (
         f"Live Set-of-Marks annotated screenshot attached (logical screen {screen.screen_width}x{screen.screen_height})."
         if screen.screenshot_jpeg_b64

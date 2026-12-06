@@ -47,15 +47,21 @@ def fetch_recent_topic_snippets(
     max_items: int = 5,
     timeout: float = 4.5,
 ) -> list[dict[str, str]]:
-    """Fetch recent (last 7 days) headlines on `topic` via Google News RSS in ~300 ms."""
-    q = f"{topic.strip()} when:7d"
-    url = f"https://news.google.com/rss/search?{urllib.parse.urlencode({'q': q, 'hl': 'en-US', 'gl': 'US', 'ceid': 'US:en'})}"
-    try:
-        resp = httpx.get(url, headers=_RSS_HEADERS, timeout=timeout, follow_redirects=True)
-        if resp.status_code == 200 and resp.text:
-            return parse_google_news_rss(resp.text, max_items=max_items)
-    except Exception as e:
-        log.warning("RSS research fetch failed for %r: %s", topic, e)
+    """Fetch recent (last 7 days) headlines on `topic` via Google News RSS, falling back to evergreen search."""
+    clean = topic.strip()
+    if not clean:
+        return []
+    for q in (f"{clean} when:7d", clean):
+        url = f"https://news.google.com/rss/search?{urllib.parse.urlencode({'q': q, 'hl': 'en-US', 'gl': 'US', 'ceid': 'US:en'})}"
+        try:
+            resp = httpx.get(url, headers=_RSS_HEADERS, timeout=timeout, follow_redirects=True)
+            if resp.status_code == 200 and resp.text:
+                items = parse_google_news_rss(resp.text, max_items=max_items)
+                if items:
+                    return items
+        except Exception as e:
+            log.warning("RSS research fetch failed for %r: %s", q, e)
+            break
     return []
 
 

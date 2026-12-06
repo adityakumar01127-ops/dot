@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 ActionKind = Literal[
     "app.open",
+    "app.quit",
     "url.open",
     "web.search",
     "web.deep_research",
@@ -38,6 +39,8 @@ ActionKind = Literal[
     "scroll",
     "wait",
     "file.search",
+    "file.read",
+    "file.write",
     "file.open",
     "file.reveal",
     "clipboard.read",

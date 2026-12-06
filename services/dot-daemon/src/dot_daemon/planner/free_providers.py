@@ -20,11 +20,11 @@ _SCHEMA_GUIDE = (
     '{"thought": str, "status": "continue"|"done"|"ask_admin"|"cannot_complete", '
     '"hud_verb": str (2-5 words), "spoken_summary": str|null, "detail_message": str|null, '
     '"choices": [str]|null, "needs_attention": bool, "learned_preference": str|null, "completed_milestone": int|null, '
-    '"action": {"kind": "app.open"|"url.open"|"web.search"|"web.deep_research"|"web.extract_page"|"media.play"|"presentation.create"|'
+    '"action": {"kind": "app.open"|"app.quit"|"url.open"|"web.search"|"web.deep_research"|"web.extract_page"|"media.play"|"presentation.create"|'
     '"document.create_docx"|"spreadsheet.create_xlsx"|"pdf.extract_text"|"calendar.create_event"|"reminder.create"|"notes.create"|'
     '"contacts.search"|"shortcuts.run"|"content.research_draft"|"social.compose"|"browser.switch_tab"|"browser.play_first"|'
     '"browser.dom_click"|"browser.dom_type"|"photos.select_first"|"photos.share"|"click"|"double_click"|"right_click"|'
-    '"type.text"|"key.press"|"scroll"|"wait"|"file.search"|"file.open"|"file.reveal"|'
+    '"type.text"|"key.press"|"scroll"|"wait"|"file.search"|"file.read"|"file.write"|"file.open"|"file.reveal"|'
     '"clipboard.read"|"clipboard.write"|"system.status"|"system.control"|'
     '"system.open_settings"|"shell.exec", '
     '"app": str (for app.open, e.g. "Safari"), "url": str (for url.open or web.extract_page), '
@@ -196,7 +196,7 @@ def _normalize_step_plan_dict(data: Any) -> Any:
             action = merged
             data["action"] = action
         kind = str(action.get("kind") or "")
-        if kind == "app.open" and not action.get("app"):
+        if kind in {"app.open", "app.quit"} and not action.get("app"):
             for alias in ("app_name", "application", "name", "target_app"):
                 if action.get(alias):
                     action["app"] = action[alias]
@@ -234,12 +234,15 @@ def _normalize_step_plan_dict(data: Any) -> Any:
                 if action.get(alias):
                     action["file_query"] = action[alias]
                     break
-        elif kind in {"file.open", "file.reveal", "pdf.extract_text"} and not action.get("file_path"):
-            for alias in ("path", "filepath", "file"):
-                if action.get(alias):
-                    action["file_path"] = action[alias]
-                    break
-            if kind == "pdf.extract_text" and not action.get("file_query") and action.get("query"):
+        elif kind in {"file.open", "file.reveal", "file.read", "file.write", "pdf.extract_text"}:
+            if not action.get("file_path"):
+                for alias in ("path", "filepath", "file"):
+                    if action.get(alias):
+                        action["file_path"] = action[alias]
+                        break
+            if kind == "file.write" and not action.get("text") and action.get("content") is not None:
+                action["text"] = str(action["content"])
+            if kind in {"pdf.extract_text", "file.read"} and not action.get("file_query") and action.get("query"):
                 action["file_query"] = action["query"]
         elif kind in {"calendar.create_event", "reminder.create", "notes.create"}:
             if not action.get("target_label") and action.get("title"):

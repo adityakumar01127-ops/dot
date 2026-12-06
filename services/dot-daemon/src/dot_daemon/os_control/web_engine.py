@@ -17,7 +17,7 @@ import httpx
 from lxml import html as lxml_html
 
 from ..blackboard import GLOBAL_BLACKBOARD, BlackboardStore
-from .presentations import fetch_wikipedia_facts
+from .presentations import clean_reference_query, fetch_wikipedia_facts
 from .research import fetch_recent_topic_snippets
 
 log = logging.getLogger(__name__)
@@ -171,6 +171,30 @@ def extract_url_content(
     return parsed
 
 
+def fetch_duckduckgo_instant(query: str, *, timeout: float = 3.5) -> list[str]:
+    """Zero-CAPTCHA DuckDuckGo Instant Answer API fallback when HTML search is rate-limited."""
+    out: list[str] = []
+    try:
+        r = httpx.get(
+            "https://api.duckduckgo.com/",
+            params={"q": clean_reference_query(query), "format": "json", "no_html": "1", "skip_disambig": "1"},
+            headers={"User-Agent": "DotOSAgent/0.4"},
+            timeout=timeout,
+        )
+        if r.status_code != 200:
+            return out
+        data = r.json()
+        abstract = str(data.get("AbstractText") or "").strip()
+        if abstract:
+            out.append(abstract[:500])
+        for rel in (data.get("RelatedTopics") or [])[:4]:
+            if isinstance(rel, dict) and rel.get("Text"):
+                out.append(str(rel["Text"])[:260])
+    except Exception as e:
+        log.debug("ddg instant skipped for %r: %s", query, e)
+    return out
+
+
 def parallel_web_research(
     query: str,
     *,
@@ -182,14 +206,17 @@ def parallel_web_research(
     if not clean_q:
         raise ValueError("web.deep_research requires a query")
     bb = blackboard if blackboard is not None else GLOBAL_BLACKBOARD
+    ref_q = clean_reference_query(clean_q)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_ddg = pool.submit(search_duckduckgo_urls, clean_q, max_urls=max_pages)
-        f_news = pool.submit(fetch_recent_topic_snippets, clean_q, max_items=5)
-        f_wiki = pool.submit(fetch_wikipedia_facts, clean_q, max_items=3)
+        f_news = pool.submit(fetch_recent_topic_snippets, ref_q, max_items=5)
+        f_wiki = pool.submit(fetch_wikipedia_facts, ref_q, max_items=3)
+        f_ia = pool.submit(fetch_duckduckgo_instant, ref_q)
         urls = f_ddg.result()
         news = f_news.result()
         wiki = f_wiki.result()
+        instant = f_ia.result()
 
     pages: list[dict[str, Any]] = []
     if urls:
@@ -208,6 +235,8 @@ def parallel_web_research(
                     continue
 
     sections: list[str] = []
+    if instant:
+        sections.append("INSTANT SUMMARY:\n" + "\n".join(f"- {s}" for s in instant[:4]))
     if news:
         sections.append(
             "RECENT NEWS:\n" + "\n".join(f"- {n['title']} ({n.get('source', '')})" for n in news[:5])
