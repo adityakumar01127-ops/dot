@@ -366,8 +366,8 @@ class AgentLoop:
                         StepPlan(
                             thought=f"Replayed verified playbook {matched_pb.get('id')}",
                             status="done",
-                            hud_verb="Playbook complete",
-                            spoken_summary="Done.",
+                            hud_verb="All set",
+                            spoken_summary="All set, done for you.",
                         ),
                         input_source,
                     )

@@ -56,13 +56,13 @@ async def start_voice(rt: DotRuntime) -> asyncio.Task:
     from .security.vault import AdminVault
     from .voice_router import VoiceIntentRouter
 
-    if rt.tts is None:
-        rt.tts = make_tts()
-        rt.barge_in.tts = rt.tts
-
     vault = AdminVault()
     memory = AdminBehaviorStore(vault)
     auth_gate = AdminAuthGate(vault)
+
+    if rt.tts is None:
+        rt.tts = make_tts(persona_provider=lambda: vault.load().voice_persona)
+        rt.barge_in.tts = rt.tts
 
     # Share learned preferred_apps with MacOSAdapter
     if hasattr(rt.router.adapter, "preferred_apps"):

@@ -361,7 +361,7 @@ class VoiceIntentRouter:
         msg = "Admin voiceprint encrypted & active. Dot now responds exclusively to your voice."
         await self.rt.set_state("INTERACT", label="Admin Voice Locked ✓", message=msg)
         if self.rt.tts is not None:
-            await self.rt.tts.speak("Admin voice locked. Ready.")
+            await self.rt.tts.speak("You're all set — I'll only listen to your voice now.")
 
     # --- Spoken transcript handler ---------------------------------------------
     async def on_transcript(self, text: str, is_final: bool, confidence: Optional[float]) -> None:
@@ -496,14 +496,14 @@ class VoiceIntentRouter:
             self.auth_gate.grant_guest_window(10.0)
             await self.rt.set_state("INTERACT", label="Guest Mode (10m)", message="Temporary guest access enabled for 10 minutes (Tier 2 actions remain locked).")
             if self.rt.tts is not None:
-                await self.rt.tts.speak("Guest mode enabled for ten minutes.")
+                await self.rt.tts.speak("Guest mode's on for ten minutes.")
             return
 
         if _LOCK_RE.search(goal) and self.auth_gate is not None:
             self.auth_gate.revoke_guest_window()
             await self.rt.set_state("DORMANT", label="Admin Locked")
             if self.rt.tts is not None:
-                await self.rt.tts.speak("Dot locked.")
+                await self.rt.tts.speak("Locked — only listening to you.")
             return
 
         if _DELETE_TEST_RE.search(goal):

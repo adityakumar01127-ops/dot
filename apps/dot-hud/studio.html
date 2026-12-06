@@ -147,6 +147,23 @@
 
           <div class="perm-list" style="margin-bottom:18px;">
             <div class="perm-item">
+              <div style="flex:1;min-width:240px;">
+                <div class="perm-title">Human Neural Voice — <span class="stat-val ok" id="voice-persona-status">Neerja — Indian Expressive</span></div>
+                <div class="perm-sub">Natural expressive voices across English, Hinglish &amp; Hindi (auto-falls back offline to Kokoro / macOS).</div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <select id="voice-persona-select" style="background:#181b20;color:#e5e7eb;border:1px solid #2b303a;border-radius:6px;padding:6px 10px;font-size:12px;">
+                  <option value="neerja_in">Neerja — Indian Expressive</option>
+                  <option value="prabhat_in">Prabhat — Indian Warm Male</option>
+                  <option value="ava_multi">Ava — Seamless Multilingual</option>
+                  <option value="andrew_multi">Andrew — Conversational Warm</option>
+                  <option value="kokoro_local">Kokoro-82M — Local Offline</option>
+                  <option value="macos_classic">macOS Built-in Classic</option>
+                </select>
+                <button class="btn btn-primary btn-sm" id="btn-test-voice">🔊 Test</button>
+              </div>
+            </div>
+            <div class="perm-item">
               <div>
                 <div class="perm-title">Subtle Audio Earcons (Wake / Done / Confirm) — <span class="stat-val ok" id="earcons-status">Enabled ✓</span></div>
                 <div class="perm-sub">40ms gentle sine chirps so you know Dot heard you or finished without looking at the screen edge.</div>

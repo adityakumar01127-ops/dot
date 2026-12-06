@@ -46,6 +46,7 @@ interface DaemonStatus {
   admin_count?: number;
   admins?: AdminSummary[];
   earcons_enabled?: boolean;
+  voice_persona?: string;
   playbook_count?: number;
   personal_fact_count?: number;
   active_tasks?: number;
@@ -209,6 +210,16 @@ async function refreshAll() {
   // Update Playbooks & Preferences tab
   currentEarconsEnabled = daemon?.earcons_enabled ?? true;
   currentAutostartEnabled = Boolean(env.autostart_enabled);
+
+  const voiceSel = document.getElementById("voice-persona-select") as HTMLSelectElement | null;
+  const voiceStatus = document.getElementById("voice-persona-status");
+  if (voiceSel && daemon?.voice_persona) {
+    const aliasMap: Record<string, string> = { in: "neerja_in", us: "ava_multi", kokoro: "kokoro_local", macos: "macos_classic" };
+    const norm = aliasMap[daemon.voice_persona] ?? daemon.voice_persona;
+    if (document.activeElement !== voiceSel) voiceSel.value = norm;
+    const opt = voiceSel.options[voiceSel.selectedIndex];
+    if (voiceStatus && opt) voiceStatus.textContent = opt.text;
+  }
 
   const earconsStatus = document.getElementById("earcons-status");
   if (earconsStatus) {
@@ -521,6 +532,46 @@ document.getElementById("admins-list")?.addEventListener("click", async (e) => {
 });
 
 // Playbooks & Preferences controls
+document.getElementById("voice-persona-select")?.addEventListener("change", async (e) => {
+  const sel = e.target as HTMLSelectElement;
+  try {
+    const r = await fetch(`${DAEMON_BASE}/settings/voice`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ voice_persona: sel.value }),
+    });
+    if (r.ok) {
+      appendLog(`Switched Dot voice to ${sel.options[sel.selectedIndex]?.text ?? sel.value}.`);
+      void refreshAll();
+    }
+  } catch {
+    appendLog("Start the daemon first to change Dot's voice.");
+  }
+});
+
+document.getElementById("btn-test-voice")?.addEventListener("click", async () => {
+  const sel = document.getElementById("voice-persona-select") as HTMLSelectElement | null;
+  const btn = document.getElementById("btn-test-voice") as HTMLButtonElement | null;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Speaking…";
+  }
+  try {
+    await fetch(`${DAEMON_BASE}/voice/test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ voice_persona: sel?.value ?? "neerja_in" }),
+    });
+  } catch {
+    appendLog("Daemon offline — click Start first to test voice.");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🔊 Test";
+    }
+  }
+});
+
 document.getElementById("btn-toggle-earcons")?.addEventListener("click", async () => {
   try {
     const next = !currentEarconsEnabled;

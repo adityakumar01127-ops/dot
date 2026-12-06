@@ -47,6 +47,15 @@ class ProfileUpdateRequest(BaseModel):
     facts: dict[str, str]
 
 
+class VoiceSettingsRequest(BaseModel):
+    voice_persona: str = "neerja_in"
+
+
+class VoiceTestRequest(BaseModel):
+    voice_persona: Optional[str] = None
+    text: Optional[str] = None
+
+
 def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug: bool = False) -> FastAPI:
     rt = runtime or DotRuntime()
 
@@ -151,6 +160,7 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
         voice_enrolled = False
         admins: list[dict[str, Any]] = []
         earcons_enabled = True
+        voice_persona = "neerja_in"
         playbook_count = 0
         personal_fact_count = 0
         try:
@@ -159,6 +169,7 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             voice_enrolled = len(admins) > 0
             vd = v.load()
             earcons_enabled = bool(vd.earcons_enabled)
+            voice_persona = str(vd.voice_persona or "neerja_in")
             playbook_count = len(vd.playbooks)
             personal_fact_count = len(vd.personal_facts)
         except Exception:
@@ -185,6 +196,7 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             "admin_count": len(admins),
             "admins": admins,
             "earcons_enabled": earcons_enabled,
+            "voice_persona": voice_persona,
             "playbook_count": playbook_count,
             "personal_fact_count": personal_fact_count,
             "active_tasks": sched.active_count,
@@ -304,6 +316,61 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
         d.earcons_enabled = bool(req.earcons_enabled)
         v.save(d)
         return {"ok": True, "earcons_enabled": d.earcons_enabled}
+
+    @app.get("/settings/voice")
+    async def get_voice_settings() -> dict:
+        from .audio.tts import VOICE_PRESETS, resolve_voice_preset
+
+        raw_persona = "neerja_in"
+        try:
+            raw_persona = _get_vault().load().voice_persona
+        except Exception:
+            pass
+        active = resolve_voice_preset(raw_persona)
+        return {
+            "ok": True,
+            "voice_persona": active.id,
+            "presets": [p.to_public() for p in VOICE_PRESETS.values()],
+        }
+
+    @app.post("/settings/voice")
+    async def update_voice_settings(req: VoiceSettingsRequest) -> dict:
+        from .audio.tts import resolve_voice_preset
+
+        preset = resolve_voice_preset(req.voice_persona)
+        v = _get_vault()
+        d = v.load()
+        d.voice_persona = preset.id
+        v.save(d)
+        return {"ok": True, "voice_persona": preset.id, "preset": preset.to_public()}
+
+    @app.post("/voice/test")
+    async def test_voice_sample(req: VoiceTestRequest) -> dict:
+        from .audio.tts import HumanHybridTTS, resolve_voice_preset
+
+        persona = req.voice_persona
+        if not persona:
+            try:
+                persona = _get_vault().load().voice_persona
+            except Exception:
+                persona = "neerja_in"
+        preset = resolve_voice_preset(persona)
+        sample = (req.text or "").strip() or (
+            "Hey! I'm Dot — all set and ready whenever you need a hand."
+            if preset.id in {"ava_multi", "andrew_multi", "kokoro_local"}
+            else "Hey! Main Dot hoon — all set, jab bhi kaam ho bas bol dena."
+        )
+        tts = rt.tts if rt.tts is not None else HumanHybridTTS(default_persona=preset.id)
+        if isinstance(tts, HumanHybridTTS):
+            prev_provider = tts._persona_provider
+            tts._persona_provider = lambda: preset.id
+            try:
+                await tts.speak(sample)
+            finally:
+                tts._persona_provider = prev_provider
+        else:
+            await tts.speak(sample)
+        return {"ok": True, "voice_persona": preset.id, "spoken": sample}
 
     @app.get("/tasks")
     async def list_tasks() -> dict:
