@@ -96,6 +96,12 @@
                 <input type="password" name="CEREBRAS_API_KEY" placeholder="csk-... (cloud.cerebras.ai)" autocomplete="off" />
               </label>
             </div>
+            <div class="key-row">
+              <label>
+                <span>ElevenLabs (Optional Native Voice TTS) <small id="status-ELEVENLABS_API_KEY"></small></span>
+                <input type="password" name="ELEVENLABS_API_KEY" placeholder="sk_... (elevenlabs.io/app/settings/api-keys)" autocomplete="off" />
+              </label>
+            </div>
             <div class="action-bar">
               <button class="btn btn-primary" type="submit">Save Keys &amp; Restart Daemon</button>
               <button class="btn btn-ghost" type="button" id="btn-check-providers">Check Active Providers</button>
@@ -148,15 +154,19 @@
           <div class="perm-list" style="margin-bottom:18px;">
             <div class="perm-item">
               <div style="flex:1;min-width:240px;">
-                <div class="perm-title">Human Neural Voice — <span class="stat-val ok" id="voice-persona-status">Neerja — Indian Expressive</span></div>
-                <div class="perm-sub">Natural expressive voices across English, Hinglish &amp; Hindi (auto-falls back offline to Kokoro / macOS).</div>
+                <div class="perm-title">Human Generative Voice — <span class="stat-val ok" id="voice-persona-status">Gemini 3.8 Kore — Studio Human</span></div>
+                <div class="perm-sub">Studio-grade generative human voices (Gemini 3.8 TTS built-in or optional ElevenLabs Flash v2.5) with automatic offline fallback.</div>
               </div>
               <div style="display:flex;gap:8px;align-items:center;">
                 <select id="voice-persona-select" style="background:#181b20;color:#e5e7eb;border:1px solid #2b303a;border-radius:6px;padding:6px 10px;font-size:12px;">
-                  <option value="neerja_in">Neerja — Indian Expressive</option>
-                  <option value="prabhat_in">Prabhat — Indian Warm Male</option>
-                  <option value="ava_multi">Ava — Seamless Multilingual</option>
-                  <option value="andrew_multi">Andrew — Conversational Warm</option>
+                  <option value="gemini_kore">Gemini 3.8 Kore — Studio Human</option>
+                  <option value="gemini_puck">Gemini 3.8 Puck — Friendly Male</option>
+                  <option value="gemini_aoede">Gemini 3.8 Aoede — Calm &amp; Smooth</option>
+                  <option value="gemini_zephyr">Gemini 3.8 Zephyr — Bright &amp; Crisp</option>
+                  <option value="elevenlabs_aria">ElevenLabs — Aria (Flash v2.5)</option>
+                  <option value="elevenlabs_adam">ElevenLabs — Adam (Flash v2.5)</option>
+                  <option value="ava_multi">Edge Ava — Free Multilingual</option>
+                  <option value="neerja_in">Edge Neerja — Free Indian English</option>
                   <option value="kokoro_local">Kokoro-82M — Local Offline</option>
                   <option value="macos_classic">macOS Built-in Classic</option>
                 </select>

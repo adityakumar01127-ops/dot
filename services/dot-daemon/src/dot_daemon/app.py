@@ -48,7 +48,7 @@ class ProfileUpdateRequest(BaseModel):
 
 
 class VoiceSettingsRequest(BaseModel):
-    voice_persona: str = "neerja_in"
+    voice_persona: str = "gemini_kore"
 
 
 class VoiceTestRequest(BaseModel):
@@ -160,7 +160,7 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
         voice_enrolled = False
         admins: list[dict[str, Any]] = []
         earcons_enabled = True
-        voice_persona = "neerja_in"
+        voice_persona = "gemini_kore"
         playbook_count = 0
         personal_fact_count = 0
         try:
@@ -321,7 +321,7 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
     async def get_voice_settings() -> dict:
         from .audio.tts import VOICE_PRESETS, resolve_voice_preset
 
-        raw_persona = "neerja_in"
+        raw_persona = "gemini_kore"
         try:
             raw_persona = _get_vault().load().voice_persona
         except Exception:
@@ -353,12 +353,12 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             try:
                 persona = _get_vault().load().voice_persona
             except Exception:
-                persona = "neerja_in"
+                persona = "gemini_kore"
         preset = resolve_voice_preset(persona)
         sample = (req.text or "").strip() or (
             "Hey! I'm Dot — all set and ready whenever you need a hand."
-            if preset.id in {"ava_multi", "andrew_multi", "kokoro_local"}
-            else "Hey! Main Dot hoon — all set, jab bhi kaam ho bas bol dena."
+            if preset.id in {"ava_multi", "kokoro_local", "elevenlabs_aria", "elevenlabs_adam"}
+            else "Hey! I'm Dot — all set, jab bhi kaam ho bas bol dena."
         )
         tts = rt.tts if rt.tts is not None else HumanHybridTTS(default_persona=preset.id)
         if isinstance(tts, HumanHybridTTS):

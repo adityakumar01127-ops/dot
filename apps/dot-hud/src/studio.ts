@@ -214,7 +214,14 @@ async function refreshAll() {
   const voiceSel = document.getElementById("voice-persona-select") as HTMLSelectElement | null;
   const voiceStatus = document.getElementById("voice-persona-status");
   if (voiceSel && daemon?.voice_persona) {
-    const aliasMap: Record<string, string> = { in: "neerja_in", us: "ava_multi", kokoro: "kokoro_local", macos: "macos_classic" };
+    const aliasMap: Record<string, string> = {
+      in: "gemini_kore",
+      us: "gemini_aoede",
+      prabhat_in: "gemini_puck",
+      andrew_multi: "gemini_puck",
+      kokoro: "kokoro_local",
+      macos: "macos_classic",
+    };
     const norm = aliasMap[daemon.voice_persona] ?? daemon.voice_persona;
     if (document.activeElement !== voiceSel) voiceSel.value = norm;
     const opt = voiceSel.options[voiceSel.selectedIndex];
@@ -560,7 +567,7 @@ document.getElementById("btn-test-voice")?.addEventListener("click", async () =>
     await fetch(`${DAEMON_BASE}/voice/test`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ voice_persona: sel?.value ?? "neerja_in" }),
+      body: JSON.stringify({ voice_persona: sel?.value ?? "gemini_kore" }),
     });
   } catch {
     appendLog("Daemon offline — click Start first to test voice.");

@@ -4,6 +4,7 @@ with conversational speech normalization, instant barge-in cancellation, and ech
 from __future__ import annotations
 
 import asyncio
+import base64
 from dataclasses import dataclass
 import logging
 import os
@@ -15,6 +16,8 @@ import tempfile
 import threading
 import time
 from typing import Callable, Optional
+
+import httpx
 
 log = logging.getLogger(__name__)
 
@@ -36,11 +39,12 @@ _ROBOTIC_PREFIX_RE = re.compile(
 class VoicePreset:
     id: str
     label: str
-    engine: str  # "edge" | "kokoro" | "macos"
+    engine: str  # "gemini" | "elevenlabs" | "edge" | "kokoro" | "macos"
     en_voice: str
     hi_voice: str
-    rate: str = "+4%"  # Edge rate string, e.g. "+4%"
+    rate: str = "+4%"
     pitch: str = "+0Hz"
+    style: str = "warm, relaxed, natural human friend speaking casually"
     description: str = ""
 
     def to_public(self) -> dict[str, str]:
@@ -53,41 +57,75 @@ class VoicePreset:
 
 
 VOICE_PRESETS: dict[str, VoicePreset] = {
-    "neerja_in": VoicePreset(
-        id="neerja_in",
-        label="Neerja — Indian Expressive (Recommended)",
-        engine="edge",
-        en_voice="en-IN-NeerjaExpressiveNeural",
-        hi_voice="hi-IN-SwaraNeural",
-        rate="+4%",
-        description="Warm, natural Indian English + fluent Hindi/Hinglish.",
+    "gemini_kore": VoicePreset(
+        id="gemini_kore",
+        label="Gemini 3.8 Kore — Studio Human (Recommended)",
+        engine="gemini",
+        en_voice="Kore",
+        hi_voice="Kore",
+        style="warm, relaxed, natural human friend speaking casually with natural breathing and cadence",
+        description="Generative human speech (English, Hinglish & Hindi) using your Gemini key.",
     ),
-    "prabhat_in": VoicePreset(
-        id="prabhat_in",
-        label="Prabhat — Indian Warm Male",
-        engine="edge",
-        en_voice="en-IN-PrabhatNeural",
-        hi_voice="hi-IN-MadhurNeural",
-        rate="+4%",
-        description="Calm, grounded Indian male voice + natural Hindi.",
+    "gemini_puck": VoicePreset(
+        id="gemini_puck",
+        label="Gemini 3.8 Puck — Friendly Male",
+        engine="gemini",
+        en_voice="Puck",
+        hi_voice="Puck",
+        style="friendly, upbeat, natural human teammate speaking casually",
+        description="Expressive conversational male voice with natural intonation.",
+    ),
+    "gemini_aoede": VoicePreset(
+        id="gemini_aoede",
+        label="Gemini 3.8 Aoede — Calm & Smooth",
+        engine="gemini",
+        en_voice="Aoede",
+        hi_voice="Aoede",
+        style="calm, smooth, expressive everyday human conversation",
+        description="Soft, studio-quality conversational voice.",
+    ),
+    "gemini_zephyr": VoicePreset(
+        id="gemini_zephyr",
+        label="Gemini 3.8 Zephyr — Bright & Crisp",
+        engine="gemini",
+        en_voice="Zephyr",
+        hi_voice="Zephyr",
+        style="bright, warm, energetic natural human conversation",
+        description="Lively, crisp generative human voice.",
+    ),
+    "elevenlabs_aria": VoicePreset(
+        id="elevenlabs_aria",
+        label="ElevenLabs — Aria (Flash v2.5)",
+        engine="elevenlabs",
+        en_voice="9BWtsMINqrJLrRacOk9x",
+        hi_voice="9BWtsMINqrJLrRacOk9x",
+        description="Native ElevenLabs multilingual voice (requires ELEVENLABS_API_KEY in Studio).",
+    ),
+    "elevenlabs_adam": VoicePreset(
+        id="elevenlabs_adam",
+        label="ElevenLabs — Adam (Flash v2.5)",
+        engine="elevenlabs",
+        en_voice="pNInz6obpgDQGcFmaJgB",
+        hi_voice="pNInz6obpgDQGcFmaJgB",
+        description="Native ElevenLabs warm male voice (requires ELEVENLABS_API_KEY in Studio).",
     ),
     "ava_multi": VoicePreset(
         id="ava_multi",
-        label="Ava — Seamless Multilingual",
+        label="Edge Ava — Free Multilingual Fallback",
         engine="edge",
         en_voice="en-US-AvaMultilingualNeural",
         hi_voice="en-US-AvaMultilingualNeural",
         rate="+3%",
-        description="One continuous warm human voice across English, Hinglish, and Hindi.",
+        description="Free zero-quota neural fallback across English, Hinglish, and Hindi.",
     ),
-    "andrew_multi": VoicePreset(
-        id="andrew_multi",
-        label="Andrew — Conversational Warm",
+    "neerja_in": VoicePreset(
+        id="neerja_in",
+        label="Edge Neerja — Free Indian English",
         engine="edge",
-        en_voice="en-US-AndrewMultilingualNeural",
-        hi_voice="en-US-AndrewMultilingualNeural",
-        rate="+3%",
-        description="Relaxed, friendly conversational male voice across languages.",
+        en_voice="en-IN-NeerjaExpressiveNeural",
+        hi_voice="hi-IN-SwaraNeural",
+        rate="+4%",
+        description="Free Indian English + Hindi neural fallback.",
     ),
     "kokoro_local": VoicePreset(
         id="kokoro_local",
@@ -109,19 +147,21 @@ VOICE_PRESETS: dict[str, VoicePreset] = {
     ),
 }
 
-# Backward-compatible aliases for older vault.enc values ("in" / "us")
+# Backward-compatible aliases for older vault.enc values
 _PERSONA_ALIASES = {
-    "in": "neerja_in",
-    "us": "ava_multi",
+    "in": "gemini_kore",
+    "us": "gemini_aoede",
+    "prabhat_in": "gemini_puck",
+    "andrew_multi": "gemini_puck",
     "kokoro": "kokoro_local",
     "macos": "macos_classic",
 }
 
 
 def resolve_voice_preset(persona_id: Optional[str]) -> VoicePreset:
-    key = (persona_id or "neerja_in").strip().lower()
+    key = (persona_id or "gemini_kore").strip().lower()
     key = _PERSONA_ALIASES.get(key, key)
-    return VOICE_PRESETS.get(key, VOICE_PRESETS["neerja_in"])
+    return VOICE_PRESETS.get(key, VOICE_PRESETS["gemini_kore"])
 
 
 def is_devanagari(text: str) -> bool:
@@ -349,20 +389,225 @@ class EdgeNeuralTTS:
                 tmp_path.unlink(missing_ok=True)
 
 
+def _play_audio_file_sync(
+    path_str: str,
+    lock: threading.Lock,
+    cancel_ev: threading.Event,
+    set_proc: Callable[[Optional[subprocess.Popen]], None],
+) -> None:
+    if sys.platform == "darwin":
+        cmd = ["/usr/bin/afplay", path_str]
+    elif sys.platform == "win32":
+        cmd = ["powershell", "-c", f"(New-Object Media.SoundPlayer '{path_str}').PlaySync()"]
+    else:
+        cmd = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path_str]
+    with lock:
+        if cancel_ev.is_set():
+            return
+        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        set_proc(p)
+    p.wait()
+
+
+class GeminiGenerativeTTS:
+    """Studio-grade expressive human TTS via Gemini 3.8 (`gemini-3.8-flash-lite-tts` / `gemini-3.8-flash-tts`)."""
+
+    MODELS = ("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts")
+
+    def __init__(self) -> None:
+        self._proc: Optional[subprocess.Popen] = None
+        self._lock = threading.Lock()
+        self._cancel = threading.Event()
+        self._playing = False
+        self._clients: dict[str, object] = {}
+        self.last_ended_monotonic: float = 0.0
+        self.last_spoken_text: str = ""
+
+    @property
+    def is_playing(self) -> bool:
+        return self._playing
+
+    def cancel(self) -> None:
+        self._cancel.set()
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+        self._playing = False
+        self.last_ended_monotonic = time.monotonic()
+
+    def _get_api_key(self) -> str:
+        from ..planner.free_providers import collect_gemini_keys
+
+        keys = collect_gemini_keys()
+        if not keys:
+            from dotenv import load_dotenv
+
+            load_dotenv(Path(__file__).resolve().parents[5] / ".env", override=False)
+            keys = collect_gemini_keys()
+        if not keys:
+            raise RuntimeError("GEMINI_API_KEY not configured")
+        return keys[0]
+
+    def _synthesize_wav(self, text: str, preset: VoicePreset) -> bytes:
+        from google import genai
+
+        key = self._get_api_key()
+        client = self._clients.get(key)
+        if client is None:
+            client = genai.Client(
+                api_key=key,
+                http_options={"api_version": "v1beta", "timeout": 10000, "retry_options": {"attempts": 1}},
+            )
+            self._clients[key] = client
+
+        last_err: Optional[Exception] = None
+        for model in self.MODELS:
+            if self._cancel.is_set():
+                return b""
+            try:
+                inter = client.interactions.create(  # type: ignore[attr-defined]
+                    model=model,
+                    input=[{
+                        "type": "user_input",
+                        "content": [{
+                            "type": "text",
+                            "text": text,
+                            "annotations": [{
+                                "type": "speech_metadata",
+                                "style": preset.style,
+                            }],
+                        }],
+                    }],
+                    response_format={"type": "audio"},
+                    generation_config={"speech_config": [{"voice": preset.en_voice}]},
+                    store=False,
+                )
+                audio = getattr(inter, "output_audio", None)
+                if audio and getattr(audio, "data", None):
+                    return base64.b64decode(audio.data)
+            except Exception as e:
+                last_err = e
+                log.debug("Gemini TTS %s failed: %s", model, str(e)[:120])
+        raise RuntimeError(f"Gemini 3.8 TTS failed: {last_err}")
+
+    async def speak(self, text: str, preset: VoicePreset) -> None:
+        clean = humanize_for_speech(text)
+        if not clean or os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        self._cancel.clear()
+        self.last_spoken_text = clean
+        self._playing = True
+        tmp_path: Optional[Path] = None
+        try:
+            wav_bytes = await asyncio.to_thread(self._synthesize_wav, clean, preset)
+            if self._cancel.is_set() or len(wav_bytes) < 256:
+                return
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(wav_bytes)
+
+            def _set_proc(p: Optional[subprocess.Popen]) -> None:
+                self._proc = p
+
+            await asyncio.to_thread(_play_audio_file_sync, str(tmp_path), self._lock, self._cancel, _set_proc)
+        finally:
+            self._playing = False
+            self.last_ended_monotonic = time.monotonic()
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+
+
+class ElevenLabsTTS:
+    """Native ElevenLabs Flash v2.5 low-latency human TTS (`ELEVENLABS_API_KEY`)."""
+
+    def __init__(self) -> None:
+        self._proc: Optional[subprocess.Popen] = None
+        self._lock = threading.Lock()
+        self._cancel = threading.Event()
+        self._playing = False
+        self.last_ended_monotonic: float = 0.0
+        self.last_spoken_text: str = ""
+
+    @property
+    def is_playing(self) -> bool:
+        return self._playing
+
+    def cancel(self) -> None:
+        self._cancel.set()
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+        self._playing = False
+        self.last_ended_monotonic = time.monotonic()
+
+    async def speak(self, text: str, preset: VoicePreset) -> None:
+        clean = humanize_for_speech(text)
+        if not clean or os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        api_key = (os.environ.get("ELEVENLABS_API_KEY") or "").strip()
+        if not api_key:
+            from dotenv import load_dotenv
+
+            load_dotenv(Path(__file__).resolve().parents[5] / ".env", override=False)
+            api_key = (os.environ.get("ELEVENLABS_API_KEY") or "").strip()
+        if not api_key:
+            raise RuntimeError("ELEVENLABS_API_KEY not configured")
+
+        self._cancel.clear()
+        self.last_spoken_text = clean
+        self._playing = True
+        tmp_path: Optional[Path] = None
+        try:
+            url = f"https://api.elevenlabs.io/v1/text-to-speech/{preset.en_voice}"
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(
+                    url,
+                    headers={"xi-api-key": api_key, "Accept": "audio/mpeg", "Content-Type": "application/json"},
+                    json={
+                        "text": clean,
+                        "model_id": "eleven_flash_v2_5",
+                        "voice_settings": {"stability": 0.45, "similarity_boost": 0.80, "style": 0.35},
+                    },
+                )
+                if resp.status_code >= 400 or len(resp.content) < 256:
+                    raise RuntimeError(f"ElevenLabs HTTP {resp.status_code}: {resp.text[:140]}")
+                with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+                    tmp_path = Path(tmp.name)
+                    tmp.write(resp.content)
+
+            if self._cancel.is_set():
+                return
+
+            def _set_proc(p: Optional[subprocess.Popen]) -> None:
+                self._proc = p
+
+            await asyncio.to_thread(_play_audio_file_sync, str(tmp_path), self._lock, self._cancel, _set_proc)
+        finally:
+            self._playing = False
+            self.last_ended_monotonic = time.monotonic()
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+
+
 class HumanHybridTTS:
-    """Adaptive human TTS: live-reads selected voice preset & falls back seamlessly offline."""
+    """Adaptive human TTS: Gemini 3.8 Generative / ElevenLabs -> Edge Neural -> Kokoro / macOS fallback."""
 
     def __init__(
         self,
         persona_provider: Optional[Callable[[], str]] = None,
-        default_persona: str = "neerja_in",
+        default_persona: str = "gemini_kore",
     ) -> None:
         self._persona_provider = persona_provider
         self._default_persona = default_persona
-        self._edge = EdgeNeuralTTS(resolve_voice_preset(default_persona))
+        self._gemini = GeminiGenerativeTTS()
+        self._eleven = ElevenLabsTTS()
+        self._edge = EdgeNeuralTTS(VOICE_PRESETS["ava_multi"])
         self._macos = MacOSSayTTS()
         self._kokoro: Optional[KokoroTTS] = None
-        self._active_backend: Optional[object] = None
         self.last_ended_monotonic: float = 0.0
         self.last_spoken_text: str = ""
 
@@ -378,12 +623,16 @@ class HumanHybridTTS:
     @property
     def is_playing(self) -> bool:
         return bool(
-            self._edge.is_playing
+            self._gemini.is_playing
+            or self._eleven.is_playing
+            or self._edge.is_playing
             or self._macos.is_playing
             or (self._kokoro is not None and self._kokoro.is_playing)
         )
 
     def cancel(self) -> None:
+        self._gemini.cancel()
+        self._eleven.cancel()
         self._edge.cancel()
         self._macos.cancel()
         if self._kokoro is not None:
@@ -397,10 +646,27 @@ class HumanHybridTTS:
         preset = self.current_preset()
         self.last_spoken_text = clean
         try:
-            if preset.engine == "edge":
+            if preset.engine == "elevenlabs":
                 try:
-                    self._active_backend = self._edge
-                    await self._edge.speak(clean, preset_override=preset)
+                    await self._eleven.speak(clean, preset)
+                    return
+                except Exception as e:
+                    log.warning("ElevenLabsTTS unavailable (%s); falling back to Gemini 3.8 TTS", str(e)[:120])
+                    try:
+                        await self._gemini.speak(clean, VOICE_PRESETS["gemini_kore"])
+                        return
+                    except Exception:
+                        pass
+            elif preset.engine == "gemini":
+                try:
+                    await self._gemini.speak(clean, preset)
+                    return
+                except Exception as e:
+                    log.warning("GeminiGenerativeTTS unavailable (%s); falling back to Edge Neural", str(e)[:120])
+            if preset.engine in {"edge", "gemini", "elevenlabs"}:
+                try:
+                    edge_preset = preset if preset.engine == "edge" else VOICE_PRESETS["ava_multi"]
+                    await self._edge.speak(clean, preset_override=edge_preset)
                     return
                 except Exception as e:
                     log.warning("EdgeNeuralTTS unavailable (%s); falling back to offline TTS", str(e)[:120])
@@ -408,12 +674,10 @@ class HumanHybridTTS:
                 try:
                     if self._kokoro is None:
                         self._kokoro = await asyncio.to_thread(KokoroTTS, preset.en_voice, preset.hi_voice)
-                    self._active_backend = self._kokoro
                     await self._kokoro.speak(clean)
                     return
                 except Exception as e:
                     log.warning("KokoroTTS unavailable (%s); falling back to macOS speech", str(e)[:120])
-            self._active_backend = self._macos
             await self._macos.speak(clean)
         finally:
             self.last_ended_monotonic = time.monotonic()
@@ -421,7 +685,7 @@ class HumanHybridTTS:
 
 def make_tts(persona_provider: Optional[Callable[[], str]] = None):
     engine = (os.environ.get("DOT_TTS") or os.environ.get("PUNI_TTS") or "auto").strip().lower()
-    persona = (os.environ.get("DOT_VOICE_STYLE") or os.environ.get("PUNI_VOICE_STYLE") or "neerja_in").strip().lower()
+    persona = (os.environ.get("DOT_VOICE_STYLE") or os.environ.get("PUNI_VOICE_STYLE") or "gemini_kore").strip().lower()
     if engine == "kokoro":
         return KokoroTTS()
     if engine == "macos":

@@ -17,11 +17,12 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-const TRACKED_KEYS: [&str; 4] = [
+const TRACKED_KEYS: [&str; 5] = [
     "GROQ_API_KEY",
     "GEMINI_API_KEY",
     "OPENROUTER_API_KEY",
     "CEREBRAS_API_KEY",
+    "ELEVENLABS_API_KEY",
 ];
 
 #[derive(Default)]
