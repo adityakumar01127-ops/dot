@@ -21,7 +21,7 @@ Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-s
   - Rust tests: `npm run test:rs` (`cd apps/dot-hud/src-tauri && cargo test`)
   - Typecheck protocol: `npm run typecheck --workspace packages/dot-protocol`
   - Build web & HUD frontends: `npm run build --workspaces --if-present` (`tsc --noEmit && vite build`)
-  - Build standalone macOS `.app`: `npm run tauri --workspace apps/dot-hud -- build --bundles app`
+  - Build standalone macOS `.app` (auto-signed for stable TCC permissions): `npm run build:app` (or `npm run install:app` to install & launch `/Applications/Dot.app`)
   - Local dev: `npm run dev:dot`, `npm run dev:daemon`, `npm run dev:web`
 
 ## 1. Think Before Coding

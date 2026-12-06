@@ -15,6 +15,8 @@
     "dev:dot": "npm run tauri --workspace apps/dot-hud -- dev",
     "dev:web": "npm run dev --workspace apps/dot-web",
     "build:web": "npm run build --workspace apps/dot-web",
+    "build:app": "bash scripts/build-macos-app.sh",
+    "install:app": "bash scripts/build-macos-app.sh --install",
     "dev:daemon": "cd services/dot-daemon && uv run python -m dot_daemon --voice --debug",
     "demo": "cd services/dot-daemon && uv run python -m dot_daemon.tools.demo"
   }
