@@ -12,7 +12,7 @@ OS="$(uname -s)"
 ARCH="$(uname -m)"
 
 echo "=================================================="
-echo "  Dot OS Agent — Device-Aware Installer (v0.2.0)"
+echo "  Dot OS Agent — Device-Aware Installer (v0.4.0)"
 echo "=================================================="
 echo "Detected device: ${OS} (${ARCH})"
 
@@ -95,8 +95,13 @@ echo "  1) Add at least ONE free AI key in ${ROOT_DIR}/.env (or run Ollama local
 echo "     - Groq Free (~600ms, no card):     https://console.groq.com/keys"
 echo "     - Google AI Studio (Gemini/Gemma): https://aistudio.google.com/apikey"
 echo "     - OpenRouter Free (:free vision):  https://openrouter.ai/settings/keys"
-echo "  2) Start Dot (daemon + floating HUD):"
-echo "     ./scripts/start-dot.sh"
+echo "  2) Launch Dot:"
+if [ "${OS}" = "Darwin" ]; then
+  echo "     - Standalone signed macOS app (recommended): npm run install:app"
+  echo "     - Or terminal launcher:                      ./scripts/start-dot.sh"
+else
+  echo "     ./scripts/start-dot.sh"
+fi
 if [ "${OS}" = "Darwin" ]; then
   echo "  3) Grant macOS Permissions (System Settings > Privacy & Security):"
   echo "     - Microphone (for voice wake & STT)"

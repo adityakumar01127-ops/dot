@@ -160,6 +160,7 @@ async function refreshAll() {
         pane: "microphone",
         title: "Microphone (Local On-Device Voice STT)",
         ok: Boolean(env.daemon_running),
+        okLabel: "Active (Daemon Running) ✓",
         desc: "Audio stays 100% local on device via mlx-whisper / faster-whisper.",
       },
     ];
@@ -168,7 +169,7 @@ async function refreshAll() {
         (it) => `
         <div class="perm-item">
           <div>
-            <div class="perm-title">${it.title} — <span class="stat-val ${it.ok ? "ok" : "warn"}">${it.ok ? "Granted ✓" : "Check / Grant"}</span></div>
+            <div class="perm-title">${it.title} — <span class="stat-val ${it.ok ? "ok" : "warn"}">${it.ok ? (it.okLabel ?? "Granted ✓") : "Check / Grant"}</span></div>
             <div class="perm-sub">${it.desc}</div>
           </div>
           <button class="btn btn-ghost" data-perm="${it.pane}">Grant Access →</button>

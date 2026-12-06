@@ -22,7 +22,7 @@ interface DeviceConfig {
 }
 
 const REPO = "adityakumar01127-ops/dot";
-const RELEASES_URL = `https://github.com/${REPO}/releases/latest`;
+const RELEASES_URL = `https://github.com/${REPO}/releases`;
 const DOCS_URL = `https://github.com/${REPO}/blob/main/docs/INSTALL_AND_ACTIVATION.md`;
 
 const DEVICES: Record<DeviceId, DeviceConfig> = {
@@ -51,10 +51,10 @@ const DEVICES: Record<DeviceId, DeviceConfig> = {
     commandLabel: "One-command daemon + HUD installer (macOS Terminal):",
     command: `curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | bash`,
     steps: [
-      "Run the installer above (auto-detects Apple Silicon Metal mlx-whisper vs Intel faster-whisper).",
-      "Add at least one free AI key (GROQ_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY) to ~/dot/.env — or run Ollama locally.",
-      "Enable Microphone, Accessibility, and Screen Recording in System Settings → Privacy & Security.",
-      "Launch with ./scripts/start-dot.sh and press Cmd+Shift+Esc anytime for the hardware kill-switch.",
+      "Download the .dmg above (or run the one-command installer) — auto-detects Apple Silicon Metal mlx-whisper vs Intel faster-whisper.",
+      "Open Dot Studio (menu bar icon → Open Dot Studio) and add at least one free AI key (Groq / Gemini / OpenRouter), or run Ollama locally.",
+      "Grant Accessibility, Screen Recording, and Microphone in Dot Studio → 2. OS Permissions, then click Restart Daemon.",
+      "Enable Auto-Start on Login in Dot Studio → 5. Playbooks & Prefs and press Cmd+Shift+Esc anytime for the hardware kill-switch.",
     ],
   },
   windows: {
@@ -272,12 +272,24 @@ function renderDevicePanel(id: DeviceId) {
 
 async function hydrateLatestReleaseLinks(activeDevice: DeviceId) {
   try {
-    const resp = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+    type GhRelease = { tag_name?: string; assets?: Array<{ name: string; browser_download_url: string }> };
+    let data: GhRelease | null = null;
+    const latestResp = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
       headers: { Accept: "application/vnd.github+json" },
     });
-    if (!resp.ok) return;
-    const data: { tag_name?: string; assets?: Array<{ name: string; browser_download_url: string }> } =
-      await resp.json();
+    if (latestResp.ok) {
+      data = await latestResp.json();
+    } else {
+      // GitHub /releases/latest ignores prereleases; fall back to newest public release
+      const listResp = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=1`, {
+        headers: { Accept: "application/vnd.github+json" },
+      });
+      if (listResp.ok) {
+        const arr: GhRelease[] = await listResp.json();
+        data = arr[0] ?? null;
+      }
+    }
+    if (!data) return;
     if (data.tag_name) {
       const pill = document.getElementById("release-version");
       if (pill) pill.textContent = data.tag_name;

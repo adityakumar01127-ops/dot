@@ -1,4 +1,4 @@
-﻿# Dot — Windows 10/11 PowerShell Installer (v0.2.0)
+# Dot — Windows 10/11 PowerShell Installer (v0.4.0)
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 $ErrorActionPreference = "Stop"
@@ -7,7 +7,7 @@ $RepoUrl = "https://github.com/adityakumar01127-ops/dot.git"
 $InstallDir = if ($env:DOT_INSTALL_DIR) { $env:DOT_INSTALL_DIR } else { Join-Path $HOME "dot" }
 
 Write-Host "==================================================" -ForegroundColor Cyan
-Write-Host "  Dot OS Agent — Windows Installer (v0.2.0)" -ForegroundColor Cyan
+Write-Host "  Dot OS Agent — Windows Installer (v0.4.0)" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host "Detected device: Windows ($env:PROCESSOR_ARCHITECTURE)"
 

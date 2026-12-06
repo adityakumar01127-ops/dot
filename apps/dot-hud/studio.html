@@ -12,6 +12,7 @@
         <div class="brand">
           <span class="brand-dot"></span>
           <span>Dot Studio</span>
+          <small style="margin-left:auto;color:#64748b;font-size:11px;font-weight:500;">v0.4.0</small>
         </div>
         <nav class="nav">
           <button class="nav-item active" data-tab="setup">1. Setup &amp; Packages</button>
@@ -60,6 +61,9 @@
             <p>Grant access once, then click Restart Daemon so macOS/Windows activates permissions immediately.</p>
           </header>
           <div class="perm-list" id="perm-list"></div>
+          <p class="perm-sub" style="margin-top:10px;">
+            macOS tip: if a toggle already looks ON after an app update, select <strong>Dot</strong> in System Settings, click <strong>−</strong> to remove it, click <strong>+</strong> to re-add <code>/Applications/Dot.app</code>, then click Restart Daemon.
+          </p>
           <div class="action-bar">
             <button class="btn btn-primary" id="btn-perm-restart">Restart Daemon After Granting</button>
           </div>

@@ -18,15 +18,19 @@ jobs:
         include:
           - label: macOS Apple Silicon (aarch64)
             os: macos-14
+            rust_target: "aarch64-apple-darwin"
             args: "--target aarch64-apple-darwin"
           - label: macOS Intel (x86_64)
-            os: macos-13
+            os: macos-14
+            rust_target: "x86_64-apple-darwin"
             args: "--target x86_64-apple-darwin"
           - label: Windows (x86_64)
             os: windows-latest
+            rust_target: ""
             args: ""
           - label: Linux (x86_64)
             os: ubuntu-22.04
+            rust_target: ""
             args: ""
 
     runs-on: ${{ matrix.os }}
@@ -40,7 +44,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.os == 'macos-14' && 'aarch64-apple-darwin' || matrix.os == 'macos-13' && 'x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.rust_target }}
 
       - name: Install Linux Tauri build dependencies
         if: matrix.os == 'ubuntu-22.04'
@@ -60,7 +64,13 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "Dot ${{ github.ref_name }}"
           releaseBody: |
-            ## Dot Autonomous OS Agent — ${{ github.ref_name }}
+            ## Dot Autonomous OS Agent — ${{ github.ref_name }} (Public Test Release)
+
+            ### Highlights
+            - **Dot Studio & Zero-Terminal Launch:** 7-tab Setup & Control Center, menu-bar tray controls, and Auto-Start on Login.
+            - **Concurrent Multitasking & Native File Creation:** Background `TaskScheduler` + `Blackboard`, headless web research, and native `.pptx` / `.docx` / `.xlsx` / `.pdf` creators.
+            - **Studio-Grade Human Voice:** Gemini 3.8 Generative TTS (`Kore`, `Puck`, `Aoede`, `Zephyr`) + optional ElevenLabs Flash v2.5 (`Aria`, `Adam`).
+            - **Deterministic Safety & Voice Lock:** Tier 0 / 1 / 2 guardrails outside the LLM + AES-256-GCM Admin voiceprint vault.
 
             ### Downloads by Device
             - **macOS (Apple Silicon M1–M5):** `.dmg` (`aarch64`)
@@ -75,7 +85,7 @@ jobs:
             - **Windows (PowerShell):** `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1`
 
             See [docs/INSTALL_AND_ACTIVATION.md](https://github.com/adityakumar01127-ops/dot/blob/main/docs/INSTALL_AND_ACTIVATION.md) for full activation, free AI keys, OS permissions, and Admin voiceprint enrollment.
-          releaseDraft: true
+          releaseDraft: false
           prerelease: true
           args: ${{ matrix.args }}
 
