@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Dot uses your microphone 100% locally on-device for wake-word detection, speech-to-text, and Admin voice verification. Raw audio never leaves your Mac.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Dot uses macOS Apple Events to control apps like Safari, Chrome, Notes, Mail, Reminders, and Calendar on your behalf.</string>
+</dict>
+</plist>
