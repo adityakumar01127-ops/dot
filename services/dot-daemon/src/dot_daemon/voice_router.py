@@ -570,6 +570,7 @@ class VoiceIntentRouter:
                 memory=self.memory,
                 playbooks=self.playbooks,
                 blackboard=self.agent.blackboard,
+                brain=self.agent.brain,
                 headless=True,
                 max_steps=self.agent.max_steps,
                 step_settle_s=0.05,

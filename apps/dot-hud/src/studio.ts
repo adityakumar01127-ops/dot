@@ -73,6 +73,26 @@ interface BlackboardItem {
   metadata?: Record<string, unknown>;
 }
 
+interface BrainLessonItem {
+  id: number;
+  scope_type: string;
+  scope_key: string;
+  polarity: "do" | "avoid";
+  action_kind: string;
+  rule: string;
+  confidence: number;
+  evidence_count: number;
+}
+
+interface BrainSynapseItem {
+  provider: string;
+  model: string;
+  ewma_success: number;
+  ewma_latency_ms: number;
+  total_calls: number;
+  score: number;
+}
+
 const DEFAULT_PROMPTS = [
   "My voice unlocks this device for secure hands-free work.",
   "Mera device sirf meri aawaz se chalna chahiye.",
@@ -284,7 +304,55 @@ async function refreshAll() {
       : `<div class="trace-item">No learned playbooks yet. Complete any clean 2+ step workflow and Dot will encrypt &amp; cache it automatically.</div>`;
   }
 
-  // Update Tasks, Blackboard & Personal Profile tab
+  // Update Brain, Tasks, Blackboard & Personal Profile tab
+  const brainCards = document.getElementById("brain-stats-cards");
+  const brainList = document.getElementById("brain-lessons-list");
+  if ((brainCards || brainList) && env.daemon_running) {
+    try {
+      const brResp = await fetch(`${DAEMON_BASE}/brain/summary`);
+      if (brResp.ok) {
+        const bData = await brResp.json();
+        const lessons: BrainLessonItem[] = bData.lessons ?? [];
+        const synapses: BrainSynapseItem[] = bData.synapses ?? [];
+        const topSyn = synapses[0]
+          ? `${synapses[0].provider} (${Math.round(synapses[0].ewma_latency_ms)}ms)`
+          : "Warming up…";
+        if (brainCards) {
+          brainCards.innerHTML = [
+            ["Tasks Experienced", `${bData.episode_count ?? 0} runs`, (bData.episode_count ?? 0) > 0],
+            ["Learned App/Site Rules", `${bData.lesson_count ?? 0} rules`, (bData.lesson_count ?? 0) > 0],
+            ["Proven GUI Strategies", `${bData.strategy_count ?? 0} flows`, (bData.strategy_count ?? 0) > 0],
+            ["Fastest AI Synapse", topSyn, Boolean(synapses[0])],
+          ]
+            .map(
+              ([lbl, val, ok]) =>
+                `<div class="stat-card"><div class="stat-label">${lbl}</div><div class="stat-val ${ok ? "ok" : ""}">${val}</div></div>`
+            )
+            .join("");
+        }
+        if (brainList) {
+          brainList.innerHTML = lessons.length
+            ? lessons
+                .slice(0, 10)
+                .map(
+                  (l) => `
+                <div class="perm-item">
+                  <div>
+                    <div class="perm-title"><span class="stat-val ${l.polarity === "do" ? "ok" : "warn"}">[${l.polarity.toUpperCase()}]</span> ${l.scope_key} — <small>${Math.round(l.confidence * 100)}% conf • ${l.evidence_count}× verified</small></div>
+                    <div class="perm-sub">${l.rule}</div>
+                  </div>
+                  <button class="btn btn-ghost btn-sm" data-delete-lesson="${l.id}">Forget</button>
+                </div>`
+                )
+                .join("")
+            : `<div class="trace-item">Brain ready — complete or retry any task and Dot automatically distills working recoveries, UI traps, and app/website rules here.</div>`;
+        }
+      }
+    } catch {
+      // ignore transient offline
+    }
+  }
+
   const tasksList = document.getElementById("tasks-list");
   if (tasksList && env.daemon_running) {
     try {
@@ -672,6 +740,28 @@ document.getElementById("btn-clear-blackboard")?.addEventListener("click", async
     void refreshAll();
   } catch {
     appendLog("Failed to clear blackboard.");
+  }
+});
+
+document.getElementById("btn-reset-brain")?.addEventListener("click", async () => {
+  try {
+    await fetch(`${DAEMON_BASE}/brain/clear`, { method: "POST" });
+    appendLog("Reset learned Brain episodes & lessons.");
+    void refreshAll();
+  } catch {
+    appendLog("Failed to reset Brain.");
+  }
+});
+
+document.getElementById("brain-lessons-list")?.addEventListener("click", async (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-delete-lesson]");
+  const lid = btn?.dataset.deleteLesson;
+  if (!lid) return;
+  try {
+    await fetch(`${DAEMON_BASE}/brain/lessons/${encodeURIComponent(lid)}`, { method: "DELETE" });
+    void refreshAll();
+  } catch {
+    appendLog("Failed to forget lesson.");
   }
 });
 

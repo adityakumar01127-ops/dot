@@ -9,9 +9,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import subprocess
 import sys
+import time
+import urllib.parse
 import uuid
 from typing import Any, Optional
 
@@ -136,6 +139,57 @@ def is_browser_app(app_name: Optional[str]) -> bool:
         return False
     low = app_name.strip().lower()
     return low in SUPPORTED_MACOS_BROWSERS or any(b in low for b in ("chrome", "safari", "opera", "brave", "firefox", "edge", "arc"))
+
+
+_DOMAIN_CACHE: tuple[str, float, Optional[str]] = ("", 0.0, None)
+
+
+def parse_domain_from_url(raw_url: str) -> Optional[str]:
+    u = (raw_url or "").strip()
+    if not u.startswith(("http://", "https://")):
+        return None
+    try:
+        host = (urllib.parse.urlparse(u).hostname or "").strip().lower()
+    except Exception:
+        return None
+    if host.startswith("www."):
+        host = host[4:]
+    return host[:64] or None
+
+
+def active_browser_domain(app_name: Optional[str]) -> Optional[str]:
+    """Read active browser tab's hostname (2s cache; zero JS permission required on macOS)."""
+    global _DOMAIN_CACHE
+    if not app_name or not is_browser_app(app_name) or sys.platform != "darwin" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    low = app_name.strip().lower()
+    now = time.monotonic()
+    if _DOMAIN_CACHE[0] == low and (now - _DOMAIN_CACHE[1]) < 2.0:
+        return _DOMAIN_CACHE[2]
+
+    target_app = SUPPORTED_MACOS_BROWSERS.get(low)
+    if not target_app:
+        for k, v in SUPPORTED_MACOS_BROWSERS.items():
+            if k in low:
+                target_app = v
+                break
+    if not target_app:
+        return None
+
+    script = (
+        'if application "Safari" is running then tell application "Safari" to if (count of windows) > 0 then return URL of current tab of front window'
+        if target_app == "Safari"
+        else f'if application "{target_app}" is running then tell application "{target_app}" to if (count of windows) > 0 then return URL of active tab of front window'
+    )
+    dom: Optional[str] = None
+    try:
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=1.2, check=False)
+        if r.returncode == 0 and r.stdout.strip():
+            dom = parse_domain_from_url(r.stdout.strip())
+    except Exception:
+        dom = None
+    _DOMAIN_CACHE = (low, now, dom)
+    return dom
 
 
 def _run_macos_browser_js(app_name: str, js_code: str, timeout: float = 2.5) -> Optional[str]:

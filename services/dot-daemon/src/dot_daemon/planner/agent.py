@@ -5,10 +5,12 @@ import asyncio
 import inspect
 import logging
 import re
+import time
 from typing import Optional
 
 from ..audio.earcons import play_earcon
 from ..blackboard import GLOBAL_BLACKBOARD, BlackboardStore
+from ..brain import BrainCortex, RecalledWisdom, ReflectionEngine, StepRecord, get_global_brain
 from ..modality import choose_modality
 from ..os_control.base import ScreenState, UIElement
 from ..os_control.som import compute_screen_diff, did_screen_change
@@ -301,6 +303,7 @@ async def _call_planner(
     admin_profile: str,
     milestones_text: str = "",
     blackboard_text: str = "",
+    brain_text: str = "",
 ) -> StepPlan:
     sig = inspect.signature(planner.plan_step)
     kwargs: dict[str, str] = {}
@@ -310,6 +313,8 @@ async def _call_planner(
         kwargs["milestones_text"] = milestones_text
     if "blackboard_text" in sig.parameters:
         kwargs["blackboard_text"] = blackboard_text
+    if "brain_text" in sig.parameters:
+        kwargs["brain_text"] = brain_text
     return await planner.plan_step(goal, screen, history, conversation_context, **kwargs)  # type: ignore[call-arg]
 
 
@@ -333,6 +338,7 @@ class AgentLoop:
         memory: Optional[AdminBehaviorStore] = None,
         playbooks: Optional[PlaybookStore] = None,
         blackboard: Optional[BlackboardStore] = None,
+        brain: Optional[BrainCortex] = None,
         headless: bool = False,
         max_steps: int = MAX_STEPS,
         step_settle_s: float = 0.30,
@@ -348,6 +354,8 @@ class AgentLoop:
         else:
             self.playbooks = None
         self.blackboard: BlackboardStore = blackboard if blackboard is not None else GLOBAL_BLACKBOARD
+        self.brain: BrainCortex = brain if brain is not None else get_global_brain()
+        self.reflector: ReflectionEngine = ReflectionEngine(self.brain)
         self.headless = headless
         self.max_steps = max_steps
         self.step_settle_s = step_settle_s
@@ -436,6 +444,12 @@ class AgentLoop:
 
         history: list[str] = []
         executed_specs: list[ActionSpec] = []
+        step_records: list[StepRecord] = []
+        recalled_ids: set[int] = set()
+        wisdom = RecalledWisdom()
+        last_recall_scope: Optional[tuple[str, str]] = None
+        episode_outcome: str = "cancelled"
+        t0_mono = time.monotonic()
         tracker = MilestoneTracker.from_goal(goal)
         milestone_warned = False
         pending_diff_check: Optional[tuple[str, Optional[tuple[int, int]], str]] = None
@@ -447,94 +461,107 @@ class AgentLoop:
         step_budget = estimate_step_budget(goal, self.max_steps)
         await self._safe_set_acting("Working in background…" if self.headless else "Watching screen…")
 
-        for step_idx in range(1, step_budget + 1):
-            screen = await asyncio.to_thread(self.rt.router.adapter.observe_screen, not self.headless)
-            curr_raw = screen.raw_screenshot_jpeg_b64 or screen.screenshot_jpeg_b64
+        try:
+            for step_idx in range(1, step_budget + 1):
+                screen = await asyncio.to_thread(self.rt.router.adapter.observe_screen, not self.headless)
+                curr_raw = screen.raw_screenshot_jpeg_b64 or screen.screenshot_jpeg_b64
 
-            # Post-action perceptual pixel-diff verification (compares clean un-annotated screenshots)
-            if pending_diff_check is not None:
-                before_raw, focus_xy, prev_kind = pending_diff_check
-                pending_diff_check = None
-                if before_raw and curr_raw:
-                    g_mae, l_mae = compute_screen_diff(
-                        before_raw,
-                        curr_raw,
-                        focus_xy,
-                        (screen.screen_width, screen.screen_height),
-                    )
-                    changed = did_screen_change(g_mae, l_mae)
-                    log_trace(
-                        "screen_diff",
-                        step=step_idx,
-                        prev_kind=prev_kind,
-                        global_mae=g_mae,
-                        local_mae=l_mae,
-                        changed=changed,
-                    )
-                    if not changed:
-                        consecutive_noop += 1
-                        last_action_noop = True
-                        if consecutive_noop >= 4:
-                            log.warning("halting honestly after 4 consecutive no-effect UI actions (%s)", prev_kind)
-                            self._pending_workflow_goal = goal
-                            self.conversation_context.append(
-                                f"Admin: {goal} -> Stuck ({prev_kind} had no visual effect in {screen.window.app_name})"
-                            )
-                            self.conversation_context = self.conversation_context[-10:]
-                            await self.rt.set_state(
-                                "INTERACT",
-                                label="Step needed help",
-                                message=f"{prev_kind} had no effect after {consecutive_noop} attempts in {screen.window.app_name or 'active app'}. Dismiss any blocking popup/error or click the field, then tap Continue.",
-                                choices=["Continue", "Cancel"],
-                                attention=True,
-                            )
-                            return "interact_open"
-                        # Keep FULL annotated screenshot (never crop/zoom blind the planner to dropdowns or error banners!)
-                        history.append(
-                            f"NO_SCREEN_CHANGE ({consecutive_noop}/3): {prev_kind} produced no visible change (mae={g_mae}) — "
-                            "check the full screenshot for validation errors, dropdown lists, or unfocused fields; try selecting a different [id], scrolling, pressing Tab/Return, or waiting."
+                # Tentacle 1: Pre-Flight & App/Domain-Transition Brain Recall (< 2ms)
+                cur_scope = ((screen.window.app_name or "").lower(), (screen.window.domain or "").lower())
+                if cur_scope != last_recall_scope:
+                    last_recall_scope = cur_scope
+                    wisdom = self.brain.recall(goal, screen.window.app_name, screen.window.domain)
+                    recalled_ids.update(wisdom.lesson_ids)
+
+                # Post-action perceptual pixel-diff verification (compares clean un-annotated screenshots)
+                if pending_diff_check is not None:
+                    before_raw, focus_xy, prev_kind = pending_diff_check
+                    pending_diff_check = None
+                    if before_raw and curr_raw:
+                        g_mae, l_mae = compute_screen_diff(
+                            before_raw,
+                            curr_raw,
+                            focus_xy,
+                            (screen.screen_width, screen.screen_height),
                         )
-                    else:
-                        consecutive_noop = 0
-                        last_action_noop = False
+                        changed = did_screen_change(g_mae, l_mae)
+                        if step_records:
+                            step_records[-1].changed = changed
+                        log_trace(
+                            "screen_diff",
+                            step=step_idx,
+                            prev_kind=prev_kind,
+                            global_mae=g_mae,
+                            local_mae=l_mae,
+                            changed=changed,
+                        )
+                        if not changed:
+                            consecutive_noop += 1
+                            last_action_noop = True
+                            # Tentacle 2: Real-Time Pain-Avoidance Reflex on known UI traps
+                            prev_lbl = step_records[-1].target_label if step_records else None
+                            trap = wisdom.find_avoid_trap(prev_kind, prev_lbl)
+                            if consecutive_noop >= 4:
+                                log.warning("halting honestly after 4 consecutive no-effect UI actions (%s)", prev_kind)
+                                episode_outcome = "stuck"
+                                self._pending_workflow_goal = goal
+                                self.conversation_context.append(
+                                    f"Admin: {goal} -> Stuck ({prev_kind} had no visual effect in {screen.window.app_name})"
+                                )
+                                self.conversation_context = self.conversation_context[-10:]
+                                await self.rt.set_state(
+                                    "INTERACT",
+                                    label="Step needed help",
+                                    message=f"{prev_kind} had no effect after {consecutive_noop} attempts in {screen.window.app_name or 'active app'}. Dismiss any blocking popup/error or click the field, then tap Continue.",
+                                    choices=["Continue", "Cancel"],
+                                    attention=True,
+                                )
+                                return "interact_open"
+                            if trap is not None:
+                                rec_hint = wisdom.paired_recovery_rule(prev_kind) or trap.rule
+                                history.append(
+                                    f"BRAIN REFLEX (KNOWN TRAP on {trap.scope_key}): {rec_hint} — switch action immediately!"
+                                )
+                            # Keep FULL annotated screenshot (never crop/zoom blind the planner to dropdowns or error banners!)
+                            history.append(
+                                f"NO_SCREEN_CHANGE ({consecutive_noop}/3): {prev_kind} produced no visible change (mae={g_mae}) — "
+                                "check the full screenshot for validation errors, dropdown lists, or unfocused fields; try selecting a different [id], scrolling, pressing Tab/Return, or waiting."
+                            )
+                        else:
+                            consecutive_noop = 0
+                            last_action_noop = False
 
-            milestones_txt = tracker.format_checklist() if tracker.is_multi_milestone else ""
-            bb_txt = self.blackboard.prompt_digest() if self.blackboard else ""
-            try:
-                plan: StepPlan = await _call_planner(
-                    self.planner,
-                    goal,
-                    screen,
-                    history,
-                    self.conversation_context,
-                    profile_txt,
-                    milestones_text=milestones_txt,
-                    blackboard_text=bb_txt,
-                )
-            except PlannerConfigError as e:
-                log.warning("planner not configured: %s", e)
-                await self.rt.set_state(
-                    "INTERACT",
-                    label="Setup Needed",
-                    message=str(e),
-                    attention=True,
-                )
-                return "interact_open"
-            except asyncio.CancelledError:
-                raise
-            except AllProvidersExhaustedError:
-                log.warning("all cloud and local AI backends exhausted at step %d", step_idx)
-                await self.rt.set_state(
-                    "INTERACT",
-                    label="Free AI Limit",
-                    message=free_setup_instructions(),
-                    attention=True,
-                )
-                return "interact_open"
-            except Exception as e:
-                log.exception("planner step %d failed", step_idx)
-                msg = str(e).lower()
-                if any(k in msg for k in ("429", "503", "504", "timeout", "disconnected", "quota")):
+                milestones_txt = tracker.format_checklist() if tracker.is_multi_milestone else ""
+                bb_txt = self.blackboard.prompt_digest() if self.blackboard else ""
+                brain_txt = wisdom.format_for_prompt()
+                try:
+                    plan: StepPlan = await _call_planner(
+                        self.planner,
+                        goal,
+                        screen,
+                        history,
+                        self.conversation_context,
+                        profile_txt,
+                        milestones_text=milestones_txt,
+                        blackboard_text=bb_txt,
+                        brain_text=brain_txt,
+                    )
+                except PlannerConfigError as e:
+                    episode_outcome = "error"
+                    log.warning("planner not configured: %s", e)
+                    await self.rt.set_state(
+                        "INTERACT",
+                        label="Setup Needed",
+                        message=str(e),
+                        attention=True,
+                    )
+                    return "interact_open"
+                except asyncio.CancelledError:
+                    episode_outcome = "cancelled"
+                    raise
+                except AllProvidersExhaustedError:
+                    episode_outcome = "error"
+                    log.warning("all cloud and local AI backends exhausted at step %d", step_idx)
                     await self.rt.set_state(
                         "INTERACT",
                         label="Free AI Limit",
@@ -542,193 +569,256 @@ class AgentLoop:
                         attention=True,
                     )
                     return "interact_open"
-                await self.rt.set_state("ACTING", label=f"Agent error: {type(e).__name__}"[:48])
-                await asyncio.sleep(2.0)
-                return "error"
+                except Exception as e:
+                    episode_outcome = "error"
+                    log.exception("planner step %d failed", step_idx)
+                    msg = str(e).lower()
+                    if any(k in msg for k in ("429", "503", "504", "timeout", "disconnected", "quota")):
+                        await self.rt.set_state(
+                            "INTERACT",
+                            label="Free AI Limit",
+                            message=free_setup_instructions(),
+                            attention=True,
+                        )
+                        return "interact_open"
+                    await self.rt.set_state("ACTING", label=f"Agent error: {type(e).__name__}"[:48])
+                    await asyncio.sleep(2.0)
+                    return "error"
 
-            log.info(
-                "step %d/%d status=%s verb=%r thought=%r action=%s",
-                step_idx, step_budget, plan.status, plan.hud_verb, plan.thought, plan.action,
-            )
-            log_trace(
-                "agent_step",
-                step=step_idx,
-                goal=goal,
-                active_app=screen.window.app_name,
-                ax_count=len(screen.elements),
-                has_screenshot=bool(screen.screenshot_jpeg_b64),
-                screenshot_error=screen.screenshot_error,
-                status=plan.status,
-                verb=plan.hud_verb,
-                thought=plan.thought,
-                spoken_summary=plan.spoken_summary,
-                completed_milestone=plan.completed_milestone,
-                action=plan.action.model_dump(exclude_none=True) if plan.action else None,
-            )
+                log.info(
+                    "step %d/%d status=%s verb=%r thought=%r action=%s",
+                    step_idx, step_budget, plan.status, plan.hud_verb, plan.thought, plan.action,
+                )
+                log_trace(
+                    "agent_step",
+                    step=step_idx,
+                    goal=goal,
+                    active_app=screen.window.app_name,
+                    domain=screen.window.domain,
+                    ax_count=len(screen.elements),
+                    has_screenshot=bool(screen.screenshot_jpeg_b64),
+                    screenshot_error=screen.screenshot_error,
+                    status=plan.status,
+                    verb=plan.hud_verb,
+                    thought=plan.thought,
+                    spoken_summary=plan.spoken_summary,
+                    completed_milestone=plan.completed_milestone,
+                    action=plan.action.model_dump(exclude_none=True) if plan.action else None,
+                )
 
-            if plan.learned_preference and self.memory is not None:
-                self.memory.add_note(plan.learned_preference)
-            if plan.completed_milestone is not None:
-                tracker.mark_done(plan.completed_milestone)
+                if plan.learned_preference and self.memory is not None:
+                    self.memory.add_note(plan.learned_preference)
+                if plan.completed_milestone is not None:
+                    tracker.mark_done(plan.completed_milestone)
 
-            if plan.status == "done":
-                # Anti-lying guard: never accept bare status="done" right after a verified zero-change UI action!
-                if plan.action is None and last_action_noop:
-                    log.warning("blocked unverified status='done' after NO_SCREEN_CHANGE")
-                    await self.rt.set_state(
-                        "INTERACT",
-                        label="Not Verified",
-                        message="The last UI action caused no visible screen change, so Dot will not falsely mark this complete.",
-                        choices=["Cancel"],
-                        attention=True,
-                    )
-                    return "interact_open"
+                if plan.status == "done":
+                    # Anti-lying guard: never accept bare status="done" right after a verified zero-change UI action!
+                    if plan.action is None and last_action_noop:
+                        episode_outcome = "stuck"
+                        log.warning("blocked unverified status='done' after NO_SCREEN_CHANGE")
+                        await self.rt.set_state(
+                            "INTERACT",
+                            label="Not Verified",
+                            message="The last UI action caused no visible screen change, so Dot will not falsely mark this complete.",
+                            choices=["Cancel"],
+                            attention=True,
+                        )
+                        return "interact_open"
 
-                # Milestone checkpoint guard: prevent premature completion when compound sub-goals remain
-                one_shot = bool(plan.action is not None and plan.action.kind in _ONE_SHOT_COMPLETE_KINDS)
-                if (
-                    not one_shot
-                    and not tracker.can_finish_now(has_accompanying_action=plan.action is not None)
-                    and not milestone_warned
-                ):
-                    milestone_warned = True
+                    # Milestone checkpoint guard: prevent premature completion when compound sub-goals remain
+                    one_shot = bool(plan.action is not None and plan.action.kind in _ONE_SHOT_COMPLETE_KINDS)
+                    if (
+                        not one_shot
+                        and not tracker.can_finish_now(has_accompanying_action=plan.action is not None)
+                        and not milestone_warned
+                    ):
+                        milestone_warned = True
+                        if plan.action is not None:
+                            try:
+                                spec = resolve_planned_action(plan.action, screen, plan.hud_verb)
+                                await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
+                                res = await self.rt.router.execute(spec, keep_acting=True)
+                                log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
+                                step_records.append(StepRecord(
+                                    step=step_idx,
+                                    app_name=screen.window.app_name or "",
+                                    domain=screen.window.domain or "",
+                                    action_kind=spec.kind,
+                                    target_label=spec.target_label or "",
+                                    status=res.status,
+                                    detail=res.detail or "",
+                                ))
+                                history.append(f"[{spec.kind}] -> {res.status} ({_format_history_detail(res.detail or '', screen)})")
+                                if res.status in {"denied", "aborted"}:
+                                    episode_outcome = res.status
+                                    return res.status
+                                if res.status == "ok":
+                                    executed_specs.append(spec)
+                                    tracker.advance_one()
+                            except Exception as e:
+                                history.append(f"invalid action ({e}) — retry with valid coordinates/args")
+                        pending_tail = "; ".join(tracker.unverified_tail[:3])
+                        history.append(
+                            f"MILESTONE_INCOMPLETE: remaining checkpoints not yet completed ({pending_tail}) — continue until all milestones are verified."
+                        )
+                        continue
+
+                    # Execute an accompanying single-shot action before declaring done!
                     if plan.action is not None:
                         try:
                             spec = resolve_planned_action(plan.action, screen, plan.hud_verb)
-                            await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
-                            res = await self.rt.router.execute(spec, keep_acting=True)
-                            log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
-                            history.append(f"[{spec.kind}] -> {res.status} ({_format_history_detail(res.detail or '', screen)})")
-                            if res.status in {"denied", "aborted"}:
-                                return res.status
-                            if res.status == "ok":
-                                executed_specs.append(spec)
-                                tracker.advance_one()
                         except Exception as e:
+                            log.warning("invalid planned action on done step %s: %s", plan.action, e)
                             history.append(f"invalid action ({e}) — retry with valid coordinates/args")
-                    pending_tail = "; ".join(tracker.unverified_tail[:3])
-                    history.append(
-                        f"MILESTONE_INCOMPLETE: remaining checkpoints not yet completed ({pending_tail}) — continue until all milestones are verified."
-                    )
+                            continue
+                        await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
+                        res = await self.rt.router.execute(spec, keep_acting=True)
+                        log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
+                        step_records.append(StepRecord(
+                            step=step_idx,
+                            app_name=screen.window.app_name or "",
+                            domain=screen.window.domain or "",
+                            action_kind=spec.kind,
+                            target_label=spec.target_label or "",
+                            status=res.status,
+                            detail=res.detail or "",
+                        ))
+                        history.append(f"[{spec.kind}] -> {res.status} ({_format_history_detail(res.detail or '', screen)})")
+                        if res.status in {"denied", "aborted"}:
+                            episode_outcome = res.status
+                            log.info("goal stopped because step %d returned %s", step_idx, res.status)
+                            return res.status
+                        if res.status == "error":
+                            continue
+                        executed_specs.append(spec)
+
+                    if self.playbooks is not None and consecutive_noop == 0 and executed_specs:
+                        self.playbooks.record_verified_run(goal, executed_specs)
+                    episode_outcome = "done"
+                    self._pending_workflow_goal = None
+                    play_earcon("done", enabled=self._earcons_enabled())
+                    summary_note = plan.spoken_summary or plan.detail_message or plan.hud_verb
+                    self.conversation_context.append(f"Admin: {goal} -> Done ({summary_note[:160]})")
+                    self.conversation_context = self.conversation_context[-10:]
+                    return await self._deliver_response(plan, input_source)
+
+                if plan.status == "ask_admin":
+                    episode_outcome = "ask_admin"
+                    self._pending_workflow_goal = goal
+                    q_note = plan.detail_message or plan.spoken_summary or plan.hud_verb
+                    self.conversation_context.append(f"Admin: {goal} -> Dot asked: {q_note[:180]}")
+                    self.conversation_context = self.conversation_context[-10:]
+                    return await self._deliver_response(plan, input_source)
+
+                if plan.status == "cannot_complete" or plan.action is None:
+                    episode_outcome = "blocked"
+                    self._pending_workflow_goal = None
+                    self.conversation_context.append(f"Admin: {goal} -> Blocked ({plan.thought[:140]})")
+                    self.conversation_context = self.conversation_context[-10:]
+                    return await self._deliver_response(plan, input_source)
+
+                try:
+                    spec = resolve_planned_action(plan.action, screen, plan.hud_verb)
+                except Exception as e:
+                    log.warning("invalid planned action %s: %s", plan.action, e)
+                    history.append(f"invalid action ({e}) — retry with valid coordinates/args")
                     continue
 
-                # Execute an accompanying single-shot action before declaring done!
-                if plan.action is not None:
-                    try:
-                        spec = resolve_planned_action(plan.action, screen, plan.hud_verb)
-                    except Exception as e:
-                        log.warning("invalid planned action on done step %s: %s", plan.action, e)
-                        history.append(f"invalid action ({e}) — retry with valid coordinates/args")
-                        continue
-                    await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
-                    res = await self.rt.router.execute(spec, keep_acting=True)
-                    log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
-                    history.append(f"[{spec.kind}] -> {res.status} ({_format_history_detail(res.detail or '', screen)})")
-                    if res.status in {"denied", "aborted"}:
-                        log.info("goal stopped because step %d returned %s", step_idx, res.status)
-                        return res.status
-                    if res.status == "error":
-                        continue
+                await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
+                res = await self.rt.router.execute(spec, keep_acting=True)
+                log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
+                step_records.append(StepRecord(
+                    step=step_idx,
+                    app_name=screen.window.app_name or "",
+                    domain=screen.window.domain or "",
+                    action_kind=spec.kind,
+                    target_label=spec.target_label or "",
+                    status=res.status,
+                    detail=res.detail or "",
+                ))
+                # Record strictly factual primitive results (never the model's optimistic hud_verb!)
+                # so the model must verify completion against the live screenshot instead of trusting past claims.
+                verify_note = (
+                    " — verify visually on live screenshot before claiming done"
+                    if spec.kind in _DIFF_VERIFIED_KINDS
+                    else ""
+                )
+                history.append(f"[{spec.kind}] -> {res.status} ({_format_history_detail(res.detail or '', screen)}){verify_note}")
+
+                if res.status in {"denied", "aborted"}:
+                    episode_outcome = res.status
+                    self._pending_workflow_goal = None
+                    log.info("goal stopped because step %d returned %s", step_idx, res.status)
+                    return res.status
+
+                if res.status == "ok":
                     executed_specs.append(spec)
+                    if spec.kind != "wait" and plan.completed_milestone is None and tracker.is_multi_milestone:
+                        tracker.advance_one()
+                    if spec.kind in _DIFF_VERIFIED_KINDS and curr_raw:
+                        fx_fy: Optional[tuple[int, int]] = (
+                            (int(spec.args["x"]), int(spec.args["y"]))
+                            if "x" in spec.args and "y" in spec.args
+                            else None
+                        )
+                        pending_diff_check = (curr_raw, fx_fy, spec.kind)
+                    else:
+                        last_action_noop = False
 
-                if self.playbooks is not None and consecutive_noop == 0 and executed_specs:
-                    self.playbooks.record_verified_run(goal, executed_specs)
-                self._pending_workflow_goal = None
-                play_earcon("done", enabled=self._earcons_enabled())
-                summary_note = plan.spoken_summary or plan.detail_message or plan.hud_verb
-                self.conversation_context.append(f"Admin: {goal} -> Done ({summary_note[:160]})")
-                self.conversation_context = self.conversation_context[-10:]
-                return await self._deliver_response(plan, input_source)
-
-            if plan.status == "ask_admin":
-                self._pending_workflow_goal = goal
-                q_note = plan.detail_message or plan.spoken_summary or plan.hud_verb
-                self.conversation_context.append(f"Admin: {goal} -> Dot asked: {q_note[:180]}")
-                self.conversation_context = self.conversation_context[-10:]
-                return await self._deliver_response(plan, input_source)
-
-            if plan.status == "cannot_complete" or plan.action is None:
-                self._pending_workflow_goal = None
-                self.conversation_context.append(f"Admin: {goal} -> Blocked ({plan.thought[:140]})")
-                self.conversation_context = self.conversation_context[-10:]
-                return await self._deliver_response(plan, input_source)
-
-            try:
-                spec = resolve_planned_action(plan.action, screen, plan.hud_verb)
-            except Exception as e:
-                log.warning("invalid planned action %s: %s", plan.action, e)
-                history.append(f"invalid action ({e}) — retry with valid coordinates/args")
-                continue
-
-            await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
-            res = await self.rt.router.execute(spec, keep_acting=True)
-            log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
-            # Record strictly factual primitive results (never the model's optimistic hud_verb!)
-            # so the model must verify completion against the live screenshot instead of trusting past claims.
-            verify_note = (
-                " — verify visually on live screenshot before claiming done"
-                if spec.kind in _DIFF_VERIFIED_KINDS
-                else ""
-            )
-            history.append(f"[{spec.kind}] -> {res.status} ({_format_history_detail(res.detail or '', screen)}){verify_note}")
-
-            if res.status in {"denied", "aborted"}:
-                self._pending_workflow_goal = None
-                log.info("goal stopped because step %d returned %s", step_idx, res.status)
-                return res.status
-
-            if res.status == "ok":
-                executed_specs.append(spec)
-                if spec.kind != "wait" and plan.completed_milestone is None and tracker.is_multi_milestone:
-                    tracker.advance_one()
-                if spec.kind in _DIFF_VERIFIED_KINDS and curr_raw:
-                    fx_fy: Optional[tuple[int, int]] = (
-                        (int(spec.args["x"]), int(spec.args["y"]))
-                        if "x" in spec.args and "y" in spec.args
-                        else None
-                    )
-                    pending_diff_check = (curr_raw, fx_fy, spec.kind)
+                # Bucket click coordinates to a 24px grid so jittery retries (e.g. @(357,787) vs @(353,784)) still break loops
+                if spec.kind in {"click", "double_click", "right_click"} and "x" in spec.args and "y" in spec.args:
+                    norm_args = f"grid=({int(spec.args['x']) // 24},{int(spec.args['y']) // 24})"
+                    sig = (spec.kind, norm_args, "")
                 else:
-                    last_action_noop = False
+                    sig = (spec.kind, str(sorted(spec.args.items())), (res.detail or "")[:120])
+                if sig == last_action_sig:
+                    repeat_count += 1
+                    if repeat_count >= 2:
+                        episode_outcome = "stuck"
+                        log.warning("breaking repeat loop on %s after %d identical executions", spec.kind, repeat_count + 1)
+                        self._pending_workflow_goal = goal
+                        await self.rt.set_state(
+                            "INTERACT",
+                            label="Action repeated",
+                            message=f"Repeated {spec.kind} ({res.detail or 'no change'}) without progress. Adjust on screen if needed, then tap Continue.",
+                            choices=["Continue", "Open Screen Settings", "Cancel"],
+                            attention=True,
+                        )
+                        return "interact_open"
+                    history.append(f"WARNING: {spec.kind} repeated with identical result ({res.detail}); try a different action or finish.")
+                else:
+                    last_action_sig = sig
+                    repeat_count = 0
 
-            # Bucket click coordinates to a 24px grid so jittery retries (e.g. @(357,787) vs @(353,784)) still break loops
-            if spec.kind in {"click", "double_click", "right_click"} and "x" in spec.args and "y" in spec.args:
-                norm_args = f"grid=({int(spec.args['x']) // 24},{int(spec.args['y']) // 24})"
-                sig = (spec.kind, norm_args, "")
-            else:
-                sig = (spec.kind, str(sorted(spec.args.items())), (res.detail or "")[:120])
-            if sig == last_action_sig:
-                repeat_count += 1
-                if repeat_count >= 2:
-                    log.warning("breaking repeat loop on %s after %d identical executions", spec.kind, repeat_count + 1)
-                    self._pending_workflow_goal = goal
-                    await self.rt.set_state(
-                        "INTERACT",
-                        label="Action repeated",
-                        message=f"Repeated {spec.kind} ({res.detail or 'no change'}) without progress. Adjust on screen if needed, then tap Continue.",
-                        choices=["Continue", "Open Screen Settings", "Cancel"],
-                        attention=True,
+                await self.rt.set_state("ACTING", label="Watching screen…")
+                if self.step_settle_s > 0:
+                    await asyncio.sleep(self.step_settle_s)
+
+            episode_outcome = "max_steps"
+            self._pending_workflow_goal = goal
+            self.conversation_context.append(f"Admin: {goal} -> Reached max steps ({step_budget}) on {screen.window.app_name}")
+            self.conversation_context = self.conversation_context[-10:]
+            if not self.headless and step_budget >= MAX_STEPS:
+                await self.rt.set_state(
+                    "INTERACT",
+                    label="Ready to continue",
+                    message=f"Completed {step_budget} steps so far in {screen.window.app_name or 'browser'}. Tap Continue to finish the workflow.",
+                    choices=["Continue", "Cancel"],
+                    attention=True,
+                )
+                return "interact_open"
+            return "max_steps"
+        finally:
+            # Tentacle 3: Consolidate episode experience, Failure->Recovery pairs & Admin corrections
+            if step_records or "| Admin" in goal:
+                dur_ms = int((time.monotonic() - t0_mono) * 1000)
+                try:
+                    self.reflector.reflect_episode(
+                        goal=goal,
+                        outcome=episode_outcome,
+                        steps=step_records,
+                        duration_ms=dur_ms,
+                        recalled_lesson_ids=list(recalled_ids),
                     )
-                    return "interact_open"
-                history.append(f"WARNING: {spec.kind} repeated with identical result ({res.detail}); try a different action or finish.")
-            else:
-                last_action_sig = sig
-                repeat_count = 0
-
-            await self.rt.set_state("ACTING", label="Watching screen…")
-            if self.step_settle_s > 0:
-                await asyncio.sleep(self.step_settle_s)
-
-        self._pending_workflow_goal = goal
-        self.conversation_context.append(f"Admin: {goal} -> Reached max steps ({step_budget}) on {screen.window.app_name}")
-        self.conversation_context = self.conversation_context[-10:]
-        if not self.headless and step_budget >= MAX_STEPS:
-            await self.rt.set_state(
-                "INTERACT",
-                label="Ready to continue",
-                message=f"Completed {step_budget} steps so far in {screen.window.app_name or 'browser'}. Tap Continue to finish the workflow.",
-                choices=["Continue", "Cancel"],
-                attention=True,
-            )
-            return "interact_open"
-        return "max_steps"
+                except Exception as ref_err:
+                    log.debug("brain reflection skipped: %s", ref_err)

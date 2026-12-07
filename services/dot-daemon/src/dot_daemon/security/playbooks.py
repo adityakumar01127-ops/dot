@@ -67,6 +67,18 @@ def is_step_replayable(spec: ActionSpec) -> bool:
     return True
 
 
+_GENERIC_VERBS = frozenset({
+    "open", "launch", "start", "run", "go", "to", "in", "on", "the", "a", "an",
+    "and", "then", "with", "using", "app", "website", "page", "tab", "browser",
+})
+
+
+def _significant_tokens(key: str) -> tuple[set[str], set[str]]:
+    all_toks = {w for w in key.split() if len(w) >= 2}
+    entities = {w for w in all_toks if w not in _GENERIC_VERBS}
+    return all_toks, entities
+
+
 class PlaybookStore:
     MAX_PLAYBOOKS = 40
 
@@ -100,10 +112,30 @@ class PlaybookStore:
         key = normalize_goal_key(goal)
         if len(key) < 4:
             return None
-        for pb in self.vault.load().playbooks:
+        playbooks = self.vault.load().playbooks
+        for pb in playbooks:
             if pb.get("trigger_key") == key and pb.get("steps"):
                 return pb
-        return None
+
+        # Tentacle 4: Entity-preserving fuzzy token match (never confuses "open Opera" with "open Safari")
+        g_all, g_ent = _significant_tokens(key)
+        if not g_ent:
+            return None
+        best_pb: Optional[dict[str, Any]] = None
+        best_score = 0.0
+        for pb in playbooks:
+            t_key = str(pb.get("trigger_key") or "")
+            if not t_key or not pb.get("steps"):
+                continue
+            p_all, p_ent = _significant_tokens(t_key)
+            if not p_ent or g_ent != p_ent:
+                continue
+            jacc = len(g_all & p_all) / max(1, len(g_all | p_all))
+            min_jacc = 0.35 if len(g_ent) >= 2 else 0.55
+            if jacc >= min_jacc and jacc > best_score:
+                best_score = jacc
+                best_pb = pb
+        return best_pb
 
     def record_verified_run(self, goal: str, specs: list[ActionSpec]) -> Optional[dict[str, Any]]:
         """Save a multi-step (>=2) clean run when every step is deterministically replayable."""

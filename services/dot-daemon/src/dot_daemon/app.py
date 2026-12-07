@@ -104,6 +104,12 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
         bb = getattr(rt, "_blackboard", None)
         return bb if isinstance(bb, BlackboardStore) else GLOBAL_BLACKBOARD
 
+    def _get_brain():
+        from .brain import BrainCortex, get_global_brain
+
+        br = getattr(rt, "_brain", None)
+        return br if isinstance(br, BrainCortex) else get_global_brain()
+
     def _get_scheduler() -> TaskScheduler:
         sched = getattr(rt, "_scheduler", None)
         if isinstance(sched, TaskScheduler):
@@ -128,6 +134,7 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
                 memory=mem,
                 playbooks=pb,
                 blackboard=_get_blackboard(),
+                brain=_get_brain(),
                 headless=(rec.mode == "headless"),
                 step_settle_s=0.05 if rec.mode == "headless" else 0.25,
                 done_hold_s=0.05 if rec.mode == "headless" else 0.35,
@@ -176,6 +183,7 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             pass
         sched = _get_scheduler()
         bb = _get_blackboard()
+        brain_summary = _get_brain().summary_public(limit=4)
         recent_events: list[dict] = []
         try:
             if TRACE_PATH.exists():
@@ -201,6 +209,9 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             "personal_fact_count": personal_fact_count,
             "active_tasks": sched.active_count,
             "blackboard_count": len(bb.list_public()),
+            "brain_episode_count": brain_summary["episode_count"],
+            "brain_lesson_count": brain_summary["lesson_count"],
+            "brain_strategy_count": brain_summary["strategy_count"],
             "browser_ext_connected": BROWSER_HUB.has_connected_extension,
             "stt_model": os.environ.get("DOT_STT_MODEL", "mlx-community/whisper-large-v3-turbo-q4"),
             "recent_events": recent_events,
@@ -419,6 +430,24 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
     async def update_profile(req: ProfileUpdateRequest) -> dict:
         facts = _get_vault().update_personal_facts(req.facts)
         return {"ok": True, "facts": facts}
+
+    @app.get("/brain/summary")
+    async def get_brain_summary() -> dict:
+        return _get_brain().summary_public(limit=25)
+
+    @app.delete("/brain/lessons/{lesson_id}")
+    async def delete_brain_lesson(lesson_id: int) -> dict:
+        br = _get_brain()
+        removed = br.delete_lesson(lesson_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"Lesson {lesson_id} not found")
+        return br.summary_public(limit=25)
+
+    @app.post("/brain/clear")
+    async def clear_brain() -> dict:
+        br = _get_brain()
+        br.clear()
+        return br.summary_public(limit=25)
 
     if debug:
         from .safety.tiers import ActionSpec

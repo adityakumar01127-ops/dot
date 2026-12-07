@@ -20,7 +20,7 @@
           <button class="nav-item" data-tab="brains">3. AI Brains &amp; Keys</button>
           <button class="nav-item" data-tab="voice">4. Voice Lock &amp; Admins</button>
           <button class="nav-item" data-tab="playbooks">5. Playbooks &amp; Prefs</button>
-          <button class="nav-item" data-tab="tasks">6. Tasks &amp; Memory</button>
+          <button class="nav-item" data-tab="tasks">6. Brain &amp; Tasks</button>
           <button class="nav-item" data-tab="activity">7. Live Activity</button>
         </nav>
         <div class="sidebar-foot">
@@ -203,12 +203,19 @@
           <div class="perm-list" id="playbooks-list"></div>
         </section>
 
-        <!-- Tab 6: Concurrent Multitasking, Blackboard & Encrypted Profile -->
+        <!-- Tab 6: Cognitive Brain, Concurrent Multitasking, Blackboard & Encrypted Profile -->
         <section class="panel" id="tab-tasks">
           <header class="panel-head">
-            <h1>Concurrent Tasks, Blackboard &amp; Personal Profile</h1>
-            <p>Launch parallel headless jobs (research, PPT/Word/Excel, PDF, Calendar/Notes) alongside queued GUI tasks without cancelling running work.</p>
+            <h1>Dot Brain, Tasks &amp; Memory</h1>
+            <p>Self-evolving local cortex (<code>~/.dot/brain.db</code>) learning DO/AVOID rules, GUI strategies, and AI provider speed after every task.</p>
           </header>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;margin:4px 0 8px;">
+            <h3 style="margin:0;font-size:14px;">Cognitive Brain &amp; Learned Experience</h3>
+            <button class="btn btn-ghost btn-sm" type="button" id="btn-reset-brain">Reset Learned Brain</button>
+          </div>
+          <div class="status-grid" id="brain-stats-cards" style="margin-bottom:10px;"></div>
+          <div class="perm-list" id="brain-lessons-list" style="margin-bottom:18px;"></div>
 
           <form class="key-form" id="task-submit-form" style="margin-bottom:16px;">
             <div class="key-row">

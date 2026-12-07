@@ -11,6 +11,7 @@ class WindowInfo:
     app_name: Optional[str]
     pid: Optional[int]
     title: Optional[str]
+    domain: Optional[str] = None
 
 
 @dataclass

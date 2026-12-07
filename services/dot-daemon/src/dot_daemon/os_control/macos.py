@@ -469,22 +469,28 @@ class MacOSAdapter:
             path.unlink(missing_ok=True)
 
     def observe_screen(self, include_screenshot: bool = True) -> ScreenState:
-        from .browser_bridge import extract_browser_dom_elements, is_browser_app
+        from .browser_bridge import active_browser_domain, extract_browser_dom_elements, is_browser_app
         from .som import detect_visual_candidates, render_som_jpeg
 
         sw, sh = self.logical_screen_size()
         win = self.active_window()
+        in_browser = is_browser_app(win.app_name)
         if include_screenshot:
-            with ThreadPoolExecutor(max_workers=3) as pool:
+            with ThreadPoolExecutor(max_workers=4) as pool:
                 fut_el = pool.submit(self._collect_elements, 55, 8, win, (sw, sh))
-                fut_dom = pool.submit(extract_browser_dom_elements, win.app_name, 101) if is_browser_app(win.app_name) else None
+                fut_dom = pool.submit(extract_browser_dom_elements, win.app_name, 101) if in_browser else None
+                fut_host = pool.submit(active_browser_domain, win.app_name) if in_browser else None
                 fut_shot = pool.submit(self._capture_screenshot_b64)
                 elements = fut_el.result()
                 dom_els = fut_dom.result() if fut_dom is not None else []
+                if fut_host is not None and not win.domain:
+                    win.domain = fut_host.result()
                 raw_b64, err = fut_shot.result()
         else:
             elements = self._collect_elements(info=win, screen_size=(sw, sh))
-            dom_els = extract_browser_dom_elements(win.app_name, 101) if is_browser_app(win.app_name) else []
+            dom_els = extract_browser_dom_elements(win.app_name, 101) if in_browser else []
+            if in_browser and not win.domain:
+                win.domain = active_browser_domain(win.app_name)
             raw_b64, err = None, None
 
         if dom_els:

@@ -18,6 +18,7 @@ import time
 from typing import Any, Optional, Protocol
 import weakref
 
+from ..brain import BrainCortex, get_global_brain
 from ..os_control.base import ScreenState
 from ..trace import log_trace
 from .free_providers import (
@@ -123,6 +124,7 @@ class PlannerProvider(Protocol):
         admin_profile: str = "",
         milestones_text: str = "",
         blackboard_text: str = "",
+        brain_text: str = "",
     ) -> StepPlan: ...
 
 
@@ -134,6 +136,7 @@ def build_step_prompt(
     admin_profile: str = "",
     milestones_text: str = "",
     blackboard_text: str = "",
+    brain_text: str = "",
 ) -> str:
     el_lines = "\n".join(e.format_compact() for e in screen.elements[:45]) or "(empty — rely on live screenshot or native app/file/web tools)"
     hist_lines = "\n".join(f"  {i + 1}. {h}" for i, h in enumerate(history[-6:])) or "  (none yet — this is step 1)"
@@ -142,6 +145,9 @@ def build_step_prompt(
     milestone_block = f"MILESTONE CHECKLIST:\n{milestones_text}\n\n" if milestones_text.strip() else ""
     bb_trimmed = blackboard_text.strip()[:900]
     bb_block = f"SHARED BLACKBOARD WORKING MEMORY:\n{bb_trimmed}\n\n" if bb_trimmed else ""
+    br_trimmed = brain_text.strip()[:540]
+    brain_block = f"LEARNED BRAIN MEMORY (PAST EXPERIENCE ON THIS APP/SITE):\n{br_trimmed}\n\n" if br_trimmed else ""
+    dom_note = f", domain={screen.window.domain!r}" if screen.window.domain else ""
     shot_note = (
         f"Live Set-of-Marks annotated screenshot attached (logical screen {screen.screen_width}x{screen.screen_height})."
         if screen.screenshot_jpeg_b64
@@ -152,9 +158,10 @@ def build_step_prompt(
         f"ADMIN REQUEST: {goal}\n\n"
         f"{milestone_block}"
         f"{bb_block}"
+        f"{brain_block}"
         f"RECENT CONVERSATION:\n{ctx_lines}\n\n"
         f"STEPS TAKEN IN THIS TURN:\n{hist_lines}\n\n"
-        f"CURRENT ACTIVE WINDOW: app={screen.window.app_name!r}, title={screen.window.title!r}\n"
+        f"CURRENT ACTIVE WINDOW: app={screen.window.app_name!r}{dom_note}, title={screen.window.title!r}\n"
         f"SCREEN INFO: {shot_note}\n\n"
         f"GROUNDED UI ELEMENTS (AX + [dom] + [som_visual], logical px):\n{el_lines}\n\n"
         "Return the next StepPlan JSON."
@@ -183,10 +190,16 @@ class GeminiPlanner:
         model: Optional[str] = None,
         api_key: Optional[str] = None,
         max_models_per_call: int = 3,
+        brain: Optional[BrainCortex] = None,
     ) -> None:
         self._explicit_model = model
         self._explicit_key = api_key
         self._max_models_per_call = max(1, max_models_per_call)
+        self._brain = (
+            brain
+            if brain is not None
+            else (BrainCortex() if os.environ.get("PYTEST_CURRENT_TEST") else get_global_brain())
+        )
         self._schema = inline_json_schema(StepPlan)
         self._cooldown_until: dict[str, float] = {}
         self._clients: dict[str, Any] = {}
@@ -300,6 +313,13 @@ class GeminiPlanner:
                         raise RuntimeError(f"{candidate} returned empty output_text")
                     plan = parse_step_plan_payload(raw)
                     self.last_model_used = candidate
+                    self._brain.record_synapse_result(
+                        provider="gemini",
+                        model=candidate,
+                        ok=True,
+                        latency_ms=dt_ms,
+                        supports_vision=True,
+                    )
                     log_trace("planner_ok", provider="gemini", key_slot=key_idx, model=candidate, latency_ms=dt_ms, status=plan.status, verb=plan.hud_verb)
                     return plan
                 except Exception as e:
@@ -336,6 +356,14 @@ class GeminiPlanner:
 
                     if kind == "transient":
                         cd = max(cd, 90.0)
+                    self._brain.record_synapse_result(
+                        provider="gemini",
+                        model=candidate,
+                        ok=False,
+                        latency_ms=dt_ms,
+                        supports_vision=True,
+                        is_surge_error=(kind == "transient"),
+                    )
                     self._cooldown_until[ckey] = time.monotonic() + cd
                     if key_idx == 0:
                         self._cooldown_until[candidate] = time.monotonic() + cd
@@ -354,8 +382,9 @@ class GeminiPlanner:
         admin_profile: str = "",
         milestones_text: str = "",
         blackboard_text: str = "",
+        brain_text: str = "",
     ) -> StepPlan:
-        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text)
+        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text)
         abort_event = threading.Event()
         try:
             return await asyncio.to_thread(self._call_sync, prompt, screen.screenshot_jpeg_b64, abort_event)
@@ -416,10 +445,11 @@ class OpenAICompatiblePlanner:
         admin_profile: str = "",
         milestones_text: str = "",
         blackboard_text: str = "",
+        brain_text: str = "",
     ) -> StepPlan:
         import httpx
 
-        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text)
+        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text)
         headers = {"Authorization": f"Bearer {self.api_key}", **self.extra_headers}
         attach_image = bool(self.supports_vision and screen.screenshot_jpeg_b64)
         use_json_format = True
@@ -505,8 +535,16 @@ class FreeCascadePlanner:
 
     name = "free-cascade"
 
-    def __init__(self, gemini: Optional[GeminiPlanner] = None) -> None:
-        self.gemini = gemini or GeminiPlanner()
+    def __init__(self, gemini: Optional[GeminiPlanner] = None, brain: Optional[BrainCortex] = None) -> None:
+        if brain is not None:
+            self._brain = brain
+        elif gemini is not None and getattr(gemini, "_brain", None) is not None:
+            self._brain = gemini._brain
+        elif os.environ.get("PYTEST_CURRENT_TEST"):
+            self._brain = BrainCortex()
+        else:
+            self._brain = get_global_brain()
+        self.gemini = gemini or GeminiPlanner(brain=self._brain)
         self._cooldowns: dict[str, float] = {}
         self.last_provider_used: str = ""
 
@@ -527,6 +565,7 @@ class FreeCascadePlanner:
         admin_profile: str,
         milestones_text: str = "",
         blackboard_text: str = "",
+        brain_text: str = "",
     ) -> Optional[StepPlan]:
         ckey = f"{ep.provider_id}:{ep.model}"
         if self._is_cool(ckey):
@@ -539,16 +578,34 @@ class FreeCascadePlanner:
             extra_headers=ep.extra_headers,
             provider_label=ep.provider_id,
         )
+        t0 = time.monotonic()
         try:
             plan = await planner.plan_step(
-                goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text
+                goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text
+            )
+            dt_ms = int((time.monotonic() - t0) * 1000)
+            self._brain.record_synapse_result(
+                provider=ep.provider_id,
+                model=ep.model,
+                ok=True,
+                latency_ms=dt_ms,
+                supports_vision=ep.supports_vision,
             )
             self.last_provider_used = ckey
             return plan
         except asyncio.CancelledError:
             raise
         except Exception as e:
+            dt_ms = int((time.monotonic() - t0) * 1000)
             kind, cd = classify_provider_error(e)
+            self._brain.record_synapse_result(
+                provider=ep.provider_id,
+                model=ep.model,
+                ok=False,
+                latency_ms=dt_ms,
+                supports_vision=ep.supports_vision,
+                is_surge_error=(kind == "transient"),
+            )
             self._mark_cool(ckey, max(cd, 30.0) if kind != "fatal" else 60.0)
             log.warning("%s (%s) unavailable (%s); failing over", ep.label, ep.model, str(e)[:120])
             log_trace("planner_failover", provider=ep.provider_id, model=ep.model, kind=kind, error=str(e)[:180])
@@ -563,6 +620,7 @@ class FreeCascadePlanner:
         admin_profile: str = "",
         milestones_text: str = "",
         blackboard_text: str = "",
+        brain_text: str = "",
     ) -> StepPlan:
         had_any_ai = False
         last_err: Optional[Exception] = None
@@ -579,14 +637,19 @@ class FreeCascadePlanner:
                 had_any_ai = True
                 tried_keys.add(f"{ep.provider_id}:{ep.model}")
                 plan = await self._run_endpoint(
-                    ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text
+                    ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text
                 )
                 if plan is not None:
                     return plan
 
         # 1. Google Gemini + Gemma 4 pool (includes 100% Free-Tier Gemma 4 models)
-        # Skip immediately (0 ms) if every configured Gemini key+model pair is cooling down.
-        if self.gemini.all_models_cooling_down():
+        # Skip immediately (0 ms) if every configured Gemini key+model pair is cooling down
+        # OR if Tentacle 5's Provider Surge Breaker detected a Google-wide 503 wave (when vision-capable fallback clouds exist!).
+        has_suitable_cloud_alt = (
+            any(ep.supports_vision for ep in cloud_eps) if has_image else bool(cloud_eps)
+        )
+        gemini_surge_bypass = has_suitable_cloud_alt and self._brain.is_provider_surge_open("gemini")
+        if self.gemini.all_models_cooling_down() or gemini_surge_bypass:
             had_any_ai = True
         else:
             try:
@@ -595,6 +658,8 @@ class FreeCascadePlanner:
                     gem_kwargs["milestones_text"] = milestones_text
                 if blackboard_text:
                     gem_kwargs["blackboard_text"] = blackboard_text
+                if brain_text:
+                    gem_kwargs["brain_text"] = brain_text
                 plan = await self.gemini.plan_step(
                     goal, screen, history, conversation_context, admin_profile, **gem_kwargs
                 )
@@ -609,11 +674,13 @@ class FreeCascadePlanner:
                 last_err = e
 
         # 2. Remaining Configured Free Cloud OpenAI-compatible providers
-        #    When an image is present, prefer vision-capable endpoints first!
-        ordered_cloud = (
-            sorted(cloud_eps, key=lambda ep: (not ep.supports_vision,))
-            if has_image
-            else cloud_eps
+        #    Ranked dynamically by Tentacle 5 Synapse health + latency score!
+        ordered_cloud = sorted(
+            cloud_eps,
+            key=lambda ep: (
+                (not ep.supports_vision) if has_image else False,
+                -self._brain.synapse_score(ep.provider_id, ep.model),
+            ),
         )
         for ep in ordered_cloud:
             ckey = f"{ep.provider_id}:{ep.model}"
@@ -621,7 +688,7 @@ class FreeCascadePlanner:
                 continue
             had_any_ai = True
             plan = await self._run_endpoint(
-                ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text
+                ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text
             )
             if plan is not None:
                 return plan
@@ -632,7 +699,7 @@ class FreeCascadePlanner:
             for ep in local_eps:
                 had_any_ai = True
                 plan = await self._run_endpoint(
-                    ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text
+                    ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text
                 )
                 if plan is not None:
                     return plan
