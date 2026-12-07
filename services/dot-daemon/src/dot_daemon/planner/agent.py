@@ -10,7 +10,16 @@ from typing import Optional
 
 from ..audio.earcons import play_earcon
 from ..blackboard import GLOBAL_BLACKBOARD, BlackboardStore
-from ..brain import BrainCortex, RecalledWisdom, ReflectionEngine, StepRecord, get_global_brain
+from ..brain import (
+    BrainCortex,
+    PostMortemCritic,
+    PreFlightStrategist,
+    RecalledWisdom,
+    ReflectionEngine,
+    SemanticVerifier,
+    StepRecord,
+    get_global_brain,
+)
 from ..modality import choose_modality
 from ..os_control.base import ScreenState, UIElement
 from ..os_control.som import compute_screen_diff, did_screen_change
@@ -21,7 +30,7 @@ from ..security.playbooks import PlaybookStore
 from ..trace import log_trace
 from .free_providers import free_setup_instructions
 from .milestones import MilestoneTracker
-from .providers import AllProvidersExhaustedError, PlannerConfigError, PlannerProvider
+from .providers import AllProvidersExhaustedError, PlannerConfigError, PlannerProvider, prefers_text_fast_lane
 from .schema import PlannedAction, StepPlan
 
 log = logging.getLogger(__name__)
@@ -304,6 +313,7 @@ async def _call_planner(
     milestones_text: str = "",
     blackboard_text: str = "",
     brain_text: str = "",
+    strategy_text: str = "",
 ) -> StepPlan:
     sig = inspect.signature(planner.plan_step)
     kwargs: dict[str, str] = {}
@@ -315,6 +325,8 @@ async def _call_planner(
         kwargs["blackboard_text"] = blackboard_text
     if "brain_text" in sig.parameters:
         kwargs["brain_text"] = brain_text
+    if "strategy_text" in sig.parameters:
+        kwargs["strategy_text"] = strategy_text
     return await planner.plan_step(goal, screen, history, conversation_context, **kwargs)  # type: ignore[call-arg]
 
 
@@ -339,6 +351,9 @@ class AgentLoop:
         playbooks: Optional[PlaybookStore] = None,
         blackboard: Optional[BlackboardStore] = None,
         brain: Optional[BrainCortex] = None,
+        strategist: Optional[PreFlightStrategist] = None,
+        verifier: Optional[SemanticVerifier] = None,
+        critic: Optional[PostMortemCritic] = None,
         headless: bool = False,
         max_steps: int = MAX_STEPS,
         step_settle_s: float = 0.30,
@@ -356,6 +371,10 @@ class AgentLoop:
         self.blackboard: BlackboardStore = blackboard if blackboard is not None else GLOBAL_BLACKBOARD
         self.brain: BrainCortex = brain if brain is not None else get_global_brain()
         self.reflector: ReflectionEngine = ReflectionEngine(self.brain)
+        self.strategist: PreFlightStrategist = strategist if strategist is not None else PreFlightStrategist()
+        self.verifier: SemanticVerifier = verifier if verifier is not None else SemanticVerifier()
+        self.critic: PostMortemCritic = critic if critic is not None else PostMortemCritic(self.brain)
+        self._bg_critiques: set[asyncio.Task] = set()
         self.headless = headless
         self.max_steps = max_steps
         self.step_settle_s = step_settle_s
@@ -445,15 +464,20 @@ class AgentLoop:
         history: list[str] = []
         executed_specs: list[ActionSpec] = []
         step_records: list[StepRecord] = []
+        mismatch_reasons: list[str] = []
         recalled_ids: set[int] = set()
         wisdom = RecalledWisdom()
+        strategy_txt: str = ""
         last_recall_scope: Optional[tuple[str, str]] = None
         episode_outcome: str = "cancelled"
         t0_mono = time.monotonic()
         tracker = MilestoneTracker.from_goal(goal)
         milestone_warned = False
         pending_diff_check: Optional[tuple[str, Optional[tuple[int, int]], str]] = None
+        pending_reality_check: Optional[tuple[ActionSpec, Optional[str], ScreenState]] = None
         consecutive_noop = 0
+        consecutive_mismatches = 0
+        pivots_used = 0
         last_action_noop = False
         last_action_sig: Optional[tuple[str, str, str]] = None
         repeat_count = 0
@@ -463,7 +487,11 @@ class AgentLoop:
 
         try:
             for step_idx in range(1, step_budget + 1):
-                screen = await asyncio.to_thread(self.rt.router.adapter.observe_screen, not self.headless)
+                # Speed Accelerator: skip ~650ms screen capture on non-visual Step-1 fast-lane OS commands!
+                need_shot = (not self.headless) and not (
+                    step_idx == 1 and prefers_text_fast_lane(goal, True, [])
+                )
+                screen = await asyncio.to_thread(self.rt.router.adapter.observe_screen, need_shot)
                 curr_raw = screen.raw_screenshot_jpeg_b64 or screen.screenshot_jpeg_b64
 
                 # Tentacle 1: Pre-Flight & App/Domain-Transition Brain Recall (< 2ms)
@@ -472,6 +500,19 @@ class AgentLoop:
                     last_recall_scope = cur_scope
                     wisdom = self.brain.recall(goal, screen.window.app_name, screen.window.domain)
                     recalled_ids.update(wisdom.lesson_ids)
+
+                # System 1: Sub-Second Pre-Flight Strategy Debate (Think Before Step 1 on complex tasks)
+                if step_idx == 1 and self.strategist.should_debate(goal, wisdom, step_budget):
+                    contract = await self.strategist.debate(
+                        goal, screen.window.app_name, screen.window.domain, wisdom
+                    )
+                    strategy_txt = contract.format_for_prompt()
+                    log_trace(
+                        "strategy_debate",
+                        source=contract.source,
+                        chosen=contract.chosen_approach[:140],
+                        trap=contract.likely_trap[:120],
+                    )
 
                 # Post-action perceptual pixel-diff verification (compares clean un-annotated screenshots)
                 if pending_diff_check is not None:
@@ -531,6 +572,41 @@ class AgentLoop:
                             consecutive_noop = 0
                             last_action_noop = False
 
+                # System 2: Expectation vs. Reality Semantic Check (< 1ms; catches changed=True false positives!)
+                mismatch_trigger = ""
+                if pending_reality_check is not None:
+                    p_spec, p_expect, p_screen = pending_reality_check
+                    pending_reality_check = None
+                    rc = self.verifier.verify(
+                        prev_spec=p_spec,
+                        prev_expected_outcome=p_expect,
+                        prev_screen=p_screen,
+                        curr_screen=screen,
+                    )
+                    if not rc.matched:
+                        consecutive_mismatches += 1
+                        mismatch_reasons.append(rc.reason)
+                        mismatch_trigger = rc.reason
+                        if rc.is_error_alert and step_records:
+                            step_records[-1].changed = False
+                        log_trace("reality_mismatch", step=step_idx, prev_kind=p_spec.kind, reason=rc.reason)
+                        history.append(f"REALITY_MISMATCH: {rc.reason}")
+                    else:
+                        consecutive_mismatches = 0
+
+                # Mid-Run Self-Questioning Pivot when current tactic fails twice
+                if (consecutive_mismatches >= 2 or (consecutive_mismatches >= 1 and consecutive_noop >= 1) or consecutive_noop == 2) and pivots_used < 2:
+                    pivots_used += 1
+                    pivot_advice = await self.strategist.pivot(
+                        goal,
+                        history,
+                        mismatch_trigger or "Repeated NO_SCREEN_CHANGE on current tactic",
+                        screen.window.app_name,
+                        screen.window.domain,
+                    )
+                    log_trace("strategy_pivot", step=step_idx, advice=pivot_advice)
+                    history.append(f"STRATEGY PIVOT (SELF-CRITIQUE): {pivot_advice}")
+
                 milestones_txt = tracker.format_checklist() if tracker.is_multi_milestone else ""
                 bb_txt = self.blackboard.prompt_digest() if self.blackboard else ""
                 brain_txt = wisdom.format_for_prompt()
@@ -545,6 +621,7 @@ class AgentLoop:
                         milestones_text=milestones_txt,
                         blackboard_text=bb_txt,
                         brain_text=brain_txt,
+                        strategy_text=strategy_txt,
                     )
                 except PlannerConfigError as e:
                     episode_outcome = "error"
@@ -753,6 +830,7 @@ class AgentLoop:
 
                 if res.status == "ok":
                     executed_specs.append(spec)
+                    pending_reality_check = (spec, plan.expected_outcome, screen)
                     if spec.kind != "wait" and plan.completed_milestone is None and tracker.is_multi_milestone:
                         tracker.advance_one()
                     if spec.kind in _DIFF_VERIFIED_KINDS and curr_raw:
@@ -792,7 +870,9 @@ class AgentLoop:
 
                 await self.rt.set_state("ACTING", label="Watching screen…")
                 if self.step_settle_s > 0:
-                    await asyncio.sleep(self.step_settle_s)
+                    fast_sync = spec.kind in {"browser.dom_click", "browser.dom_type", "key.press", "scroll"}
+                    settle = min(self.step_settle_s, 0.10) if fast_sync else self.step_settle_s
+                    await asyncio.sleep(settle)
 
             episode_outcome = "max_steps"
             self._pending_workflow_goal = goal
@@ -822,3 +902,23 @@ class AgentLoop:
                     )
                 except Exception as ref_err:
                     log.debug("brain reflection skipped: %s", ref_err)
+                # System 3: Async LLM Post-Mortem Self-Critique (0ms user wait; only on failed/cancelled/clumsy runs!)
+                if self.critic.should_critique(
+                    outcome=episode_outcome,
+                    steps=step_records,
+                    mismatch_count=len(mismatch_reasons),
+                ):
+                    try:
+                        loop_running = asyncio.get_running_loop()
+                        t_crit = loop_running.create_task(
+                            self.critic.critique_and_learn(
+                                goal=goal,
+                                outcome=episode_outcome,
+                                steps=list(step_records),
+                                mismatch_reasons=list(mismatch_reasons),
+                            )
+                        )
+                        self._bg_critiques.add(t_crit)
+                        t_crit.add_done_callback(self._bg_critiques.discard)
+                    except RuntimeError:
+                        pass

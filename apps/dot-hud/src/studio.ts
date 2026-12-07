@@ -93,6 +93,15 @@ interface BrainSynapseItem {
   score: number;
 }
 
+interface BrainCritiqueItem {
+  id: number;
+  goal: string;
+  app_or_domain: string;
+  outcome: string;
+  root_cause: string;
+  optimal_shortcut: string;
+}
+
 const DEFAULT_PROMPTS = [
   "My voice unlocks this device for secure hands-free work.",
   "Mera device sirf meri aawaz se chalna chahiye.",
@@ -307,13 +316,15 @@ async function refreshAll() {
   // Update Brain, Tasks, Blackboard & Personal Profile tab
   const brainCards = document.getElementById("brain-stats-cards");
   const brainList = document.getElementById("brain-lessons-list");
-  if ((brainCards || brainList) && env.daemon_running) {
+  const critiqueList = document.getElementById("brain-critiques-list");
+  if ((brainCards || brainList || critiqueList) && env.daemon_running) {
     try {
       const brResp = await fetch(`${DAEMON_BASE}/brain/summary`);
       if (brResp.ok) {
         const bData = await brResp.json();
         const lessons: BrainLessonItem[] = bData.lessons ?? [];
         const synapses: BrainSynapseItem[] = bData.synapses ?? [];
+        const critiques: BrainCritiqueItem[] = bData.critiques ?? [];
         const topSyn = synapses[0]
           ? `${synapses[0].provider} (${Math.round(synapses[0].ewma_latency_ms)}ms)`
           : "Warming up…";
@@ -346,6 +357,22 @@ async function refreshAll() {
                 )
                 .join("")
             : `<div class="trace-item">Brain ready — complete or retry any task and Dot automatically distills working recoveries, UI traps, and app/website rules here.</div>`;
+        }
+        if (critiqueList) {
+          critiqueList.innerHTML = critiques.length
+            ? critiques
+                .slice(0, 4)
+                .map(
+                  (c) => `
+                <div class="perm-item">
+                  <div>
+                    <div class="perm-title"><span class="stat-val warn">[SELF-CRITIQUE]</span> ${c.app_or_domain} (${c.outcome}) — <small>${c.goal.slice(0, 48)}</small></div>
+                    <div class="perm-sub"><strong>Why:</strong> ${c.root_cause} • <strong>Faster Shortcut:</strong> ${c.optimal_shortcut}</div>
+                  </div>
+                </div>`
+                )
+                .join("")
+            : "";
         }
       }
     } catch {

@@ -97,7 +97,11 @@ CORE BEHAVIOR & HUMAN PERSONALITY:
 6. SMART ADMIN ATTENTION & SAFETY:
    - If the screen shows a login wall, 2FA/OTP prompt, CAPTCHA (NEVER attempt to solve or bypass a CAPTCHA!), or multiple ambiguous targets, return `status="ask_admin"`, `needs_attention=true`, a concise `spoken_summary` + `detail_message`, and 2–4 `choices` chips!
    - If you truly cannot see a canvas target because Screen Recording is missing, include `"Open Screen Settings"` in `choices` with `status="ask_admin"` and `needs_attention=true`.
-   - Set `require_confirmation=true` before deleting files/photos, sending messages/emails/posts externally, running shell commands, entering passwords, or paying."""
+   - Set `require_confirmation=true` before deleting files/photos, sending messages/emails/posts externally, running shell commands, entering passwords, or paying.
+7. METACOGNITIVE SELF-QUESTIONING & EXPECTATION CHECK:
+   - THINK BEFORE ACTING: Before choosing raw pixel clicks, question whether a faster 1-step tool (`media.play`, `presentation.create`, `document.create_docx`, `spreadsheet.create_xlsx`, `file.write`, `web.deep_research`, `browser.switch_tab`, `browser.dom_type`, `browser.select_autocomplete`) achieves the outcome directly.
+   - ALWAYS set `expected_outcome` when `status == "continue"` (what exact UI change must appear next).
+   - On step 2+, populate `self_check` honestly verifying whether the previous step's expected outcome actually occurred (especially if `REALITY_MISMATCH` or `STRATEGY PIVOT` appears in step history — pivot immediately instead of repeating a failing tactic!)."""
 
 
 class PlannerConfigError(RuntimeError):
@@ -125,6 +129,7 @@ class PlannerProvider(Protocol):
         milestones_text: str = "",
         blackboard_text: str = "",
         brain_text: str = "",
+        strategy_text: str = "",
     ) -> StepPlan: ...
 
 
@@ -137,11 +142,14 @@ def build_step_prompt(
     milestones_text: str = "",
     blackboard_text: str = "",
     brain_text: str = "",
+    strategy_text: str = "",
 ) -> str:
     el_lines = "\n".join(e.format_compact() for e in screen.elements[:45]) or "(empty — rely on live screenshot or native app/file/web tools)"
     hist_lines = "\n".join(f"  {i + 1}. {h}" for i, h in enumerate(history[-6:])) or "  (none yet — this is step 1)"
     ctx_lines = "\n".join(f"  - {c}" for c in conversation_context[-4:]) or "  (none)"
     prof_lines = admin_profile.strip() or "- Default concise personal assistant."
+    strat_trimmed = strategy_text.strip()[:520]
+    strategy_block = f"PRE-FLIGHT STRATEGY CONTRACT (SELF-QUESTIONED PLAN):\n{strat_trimmed}\n\n" if strat_trimmed else ""
     milestone_block = f"MILESTONE CHECKLIST:\n{milestones_text}\n\n" if milestones_text.strip() else ""
     bb_trimmed = blackboard_text.strip()[:900]
     bb_block = f"SHARED BLACKBOARD WORKING MEMORY:\n{bb_trimmed}\n\n" if bb_trimmed else ""
@@ -151,11 +159,12 @@ def build_step_prompt(
     shot_note = (
         f"Live Set-of-Marks annotated screenshot attached (logical screen {screen.screen_width}x{screen.screen_height})."
         if screen.screenshot_jpeg_b64
-        else f"No screenshot ({screen.screenshot_error or 'headless/unavailable'}); prefer headless creators / web.deep_research / AX+DOM elements."
+        else f"No screenshot ({screen.screenshot_error or 'fast-lane/headless'}); prefer headless creators / web.deep_research / app.open / AX+DOM elements."
     )
     return (
         f"ADMIN PROFILE & LEARNED HABITS:\n{prof_lines}\n\n"
         f"ADMIN REQUEST: {goal}\n\n"
+        f"{strategy_block}"
         f"{milestone_block}"
         f"{bb_block}"
         f"{brain_block}"
@@ -238,7 +247,9 @@ class GeminiPlanner:
         ordered = [self.model, *FALLBACK_GEMINI_MODELS]
         dedup = list(dict.fromkeys(ordered))
         ready = [m for m in dedup if now >= self._cooldown_until.get(m, 0.0)]
-        return ready or dedup
+        pool = ready or dedup
+        # Stable sort by learned Synapse speed+reliability score (preserves exact default order on tie!)
+        return sorted(pool, key=lambda m: -self._brain.synapse_score("gemini", m))
 
     def all_models_cooling_down(self) -> bool:
         """Return True when every configured key+model pair is currently in cooldown."""
@@ -383,8 +394,9 @@ class GeminiPlanner:
         milestones_text: str = "",
         blackboard_text: str = "",
         brain_text: str = "",
+        strategy_text: str = "",
     ) -> StepPlan:
-        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text)
+        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text, strategy_text)
         abort_event = threading.Event()
         try:
             return await asyncio.to_thread(self._call_sync, prompt, screen.screenshot_jpeg_b64, abort_event)
@@ -446,10 +458,11 @@ class OpenAICompatiblePlanner:
         milestones_text: str = "",
         blackboard_text: str = "",
         brain_text: str = "",
+        strategy_text: str = "",
     ) -> StepPlan:
         import httpx
 
-        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text)
+        prompt = build_step_prompt(goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text, strategy_text)
         headers = {"Authorization": f"Bearer {self.api_key}", **self.extra_headers}
         attach_image = bool(self.supports_vision and screen.screenshot_jpeg_b64)
         use_json_format = True
@@ -530,6 +543,10 @@ def _prefers_text_fast_lane(goal: str, has_image: bool, history: list[str]) -> b
     return bool(_TEXT_FAST_LANE_RE.match(g))
 
 
+def prefers_text_fast_lane(goal: str, has_image: bool, history: list[str]) -> bool:
+    return _prefers_text_fast_lane(goal, has_image, history)
+
+
 class FreeCascadePlanner:
     """Unified zero-limit failover planner: Gemini/Gemma4 -> Free Clouds -> Local AI -> Deterministic Skills."""
 
@@ -566,6 +583,7 @@ class FreeCascadePlanner:
         milestones_text: str = "",
         blackboard_text: str = "",
         brain_text: str = "",
+        strategy_text: str = "",
     ) -> Optional[StepPlan]:
         ckey = f"{ep.provider_id}:{ep.model}"
         if self._is_cool(ckey):
@@ -581,7 +599,7 @@ class FreeCascadePlanner:
         t0 = time.monotonic()
         try:
             plan = await planner.plan_step(
-                goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text
+                goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text, strategy_text
             )
             dt_ms = int((time.monotonic() - t0) * 1000)
             self._brain.record_synapse_result(
@@ -621,6 +639,7 @@ class FreeCascadePlanner:
         milestones_text: str = "",
         blackboard_text: str = "",
         brain_text: str = "",
+        strategy_text: str = "",
     ) -> StepPlan:
         had_any_ai = False
         last_err: Optional[Exception] = None
@@ -637,7 +656,7 @@ class FreeCascadePlanner:
                 had_any_ai = True
                 tried_keys.add(f"{ep.provider_id}:{ep.model}")
                 plan = await self._run_endpoint(
-                    ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text
+                    ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text, strategy_text
                 )
                 if plan is not None:
                     return plan
@@ -660,6 +679,8 @@ class FreeCascadePlanner:
                     gem_kwargs["blackboard_text"] = blackboard_text
                 if brain_text:
                     gem_kwargs["brain_text"] = brain_text
+                if strategy_text:
+                    gem_kwargs["strategy_text"] = strategy_text
                 plan = await self.gemini.plan_step(
                     goal, screen, history, conversation_context, admin_profile, **gem_kwargs
                 )
@@ -688,7 +709,7 @@ class FreeCascadePlanner:
                 continue
             had_any_ai = True
             plan = await self._run_endpoint(
-                ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text
+                ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text, strategy_text
             )
             if plan is not None:
                 return plan
@@ -699,7 +720,7 @@ class FreeCascadePlanner:
             for ep in local_eps:
                 had_any_ai = True
                 plan = await self._run_endpoint(
-                    ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text
+                    ep, goal, screen, history, conversation_context, admin_profile, milestones_text, blackboard_text, brain_text, strategy_text
                 )
                 if plan is not None:
                     return plan

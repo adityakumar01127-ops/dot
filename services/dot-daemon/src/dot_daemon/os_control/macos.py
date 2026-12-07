@@ -252,10 +252,12 @@ def match_dropdown_element(
             score += 100
         elif raw in lbl:
             score += 55
+        lbl_words = [w for w in _re.split(r"[^a-z0-9]+", lbl) if w]
         matched_tokens = sum(1 for t in tokens if t in lbl)
         if matched_tokens == 0:
             continue
-        score += matched_tokens * 20
+        word_start_hits = sum(1 for t in tokens if any(w == t or w.startswith(t) for w in lbl_words))
+        score += matched_tokens * 15 + word_start_hits * 35
         if el.role in {"DOMOption", "AXRow", "AXMenuItem", "AXStaticText", "AXCell"}:
             score += 15
         if score > best_score:
@@ -459,7 +461,7 @@ class MacOSAdapter:
             if r.returncode != 0 or not path.exists() or path.stat().st_size < 512:
                 return None, "Screen Recording permission missing (System Settings > Privacy & Security > Screen Recording)"
             subprocess.run(
-                ["/usr/bin/sips", "-Z", "1280", "-s", "formatOptions", "62", str(path)],
+                ["/usr/bin/sips", "-Z", "1024", "-s", "formatOptions", "54", str(path)],
                 capture_output=True, timeout=4, check=False,
             )
             return base64.b64encode(path.read_bytes()).decode("ascii"), None

@@ -194,6 +194,14 @@ class StepPlan(BaseModel):
         default=None,
         description="1-based milestone number completed by or verified on this step (if milestones are listed).",
     )
+    self_check: Optional[str] = Field(
+        default=None,
+        description="On step 2+: 1-sentence check verifying whether the previous step's expected outcome actually occurred on screen (or naming the mismatch).",
+    )
+    expected_outcome: Optional[str] = Field(
+        default=None,
+        description="Concrete visual/UI state expected on screen right after `action` executes (e.g. 'To field displays PATNA JN - PNBE', 'Opera window is frontmost').",
+    )
     action: Optional[PlannedAction] = Field(
         default=None, description="Required when status == 'continue'; omit otherwise."
     )

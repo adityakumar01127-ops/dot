@@ -199,6 +199,15 @@ class BrainCortex:
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (provider, model)
                 );
+                CREATE TABLE IF NOT EXISTS critiques (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TEXT NOT NULL,
+                    goal TEXT NOT NULL,
+                    app_or_domain TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    root_cause TEXT NOT NULL,
+                    optimal_shortcut TEXT NOT NULL
+                );
                 """
             )
             try:
@@ -410,6 +419,37 @@ class BrainCortex:
                     (s_key, scrub_secrets(goal)[:140], " ".join(tokens), scope, skeleton, float(len(skeleton_steps)), now),
                 )
             self._conn.commit()
+
+    def record_critique(
+        self,
+        *,
+        goal: str,
+        app_or_domain: str,
+        outcome: str,
+        root_cause: str,
+        optimal_shortcut: str,
+    ) -> int:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO critiques (ts, goal, app_or_domain, outcome, root_cause, optimal_shortcut)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now,
+                    scrub_secrets(goal)[:140],
+                    normalize_scope_key(app_or_domain) or "general",
+                    outcome[:32],
+                    scrub_secrets(root_cause)[:220],
+                    scrub_secrets(optimal_shortcut)[:220],
+                ),
+            )
+            cid = int(cur.lastrowid or 0)
+            cur.execute("DELETE FROM critiques WHERE id NOT IN (SELECT id FROM critiques ORDER BY id DESC LIMIT 100)")
+            self._conn.commit()
+            return cid
 
     # --- Tentacle 1: Fast Pre-Flight & Domain-Switch Recall (< 2ms) -------------
     def recall(
@@ -662,14 +702,28 @@ class BrainCortex:
                     "SELECT * FROM synapses ORDER BY ewma_success DESC, ewma_latency_ms ASC LIMIT 12"
                 ).fetchall()
             ]
+            critiques = [
+                {
+                    "id": int(r["id"]),
+                    "ts": str(r["ts"]),
+                    "goal": str(r["goal"]),
+                    "app_or_domain": str(r["app_or_domain"]),
+                    "outcome": str(r["outcome"]),
+                    "root_cause": str(r["root_cause"]),
+                    "optimal_shortcut": str(r["optimal_shortcut"]),
+                }
+                for r in cur.execute("SELECT * FROM critiques ORDER BY id DESC LIMIT 8").fetchall()
+            ]
         return {
             "ok": True,
             "episode_count": ep_cnt,
             "lesson_count": les_cnt,
             "strategy_count": st_cnt,
+            "critique_count": len(critiques),
             "lessons": lessons,
             "strategies": strategies,
             "synapses": synapses,
+            "critiques": critiques,
         }
 
     def clear(self) -> None:
@@ -681,6 +735,7 @@ class BrainCortex:
                 DELETE FROM lessons;
                 DELETE FROM strategies;
                 DELETE FROM synapses;
+                DELETE FROM critiques;
                 """
             )
             if self._has_fts5:

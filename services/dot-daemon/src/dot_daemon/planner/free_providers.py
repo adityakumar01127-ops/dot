@@ -20,6 +20,7 @@ _SCHEMA_GUIDE = (
     '{"thought": str, "status": "continue"|"done"|"ask_admin"|"cannot_complete", '
     '"hud_verb": str (2-5 words), "spoken_summary": str|null, "detail_message": str|null, '
     '"choices": [str]|null, "needs_attention": bool, "learned_preference": str|null, "completed_milestone": int|null, '
+    '"self_check": str|null, "expected_outcome": str|null, '
     '"action": {"kind": "app.open"|"app.quit"|"url.open"|"web.search"|"web.deep_research"|"web.extract_page"|"media.play"|"presentation.create"|'
     '"document.create_docx"|"spreadsheet.create_xlsx"|"pdf.extract_text"|"calendar.create_event"|"reminder.create"|"notes.create"|'
     '"contacts.search"|"shortcuts.run"|"content.research_draft"|"social.compose"|"browser.switch_tab"|"browser.play_first"|'
