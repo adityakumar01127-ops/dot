@@ -3,23 +3,53 @@ const WS_URL = "ws://127.0.0.1:8765/ws/browser";
 let ws = null;
 
 const EXTRACT_FN = () => {
-  const sel =
-    'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[contenteditable="true"]';
+  const sel = [
+    '[role="alert"]',
+    ".ui-toast-detail",
+    ".alert-danger",
+    '[role="option"]',
+    'li[class*="autocomplete"]',
+    'li[class*="option"]',
+    ".ui-autocomplete-list-item",
+    '[role="gridcell"]',
+    ".ui-datepicker td a",
+    "a[href]",
+    "button",
+    "input",
+    "textarea",
+    "select",
+    '[role="button"]',
+    '[role="link"]',
+    '[role="combobox"]',
+    '[role="tab"]',
+    '[role="menuitem"]',
+    '[contenteditable="true"]',
+  ].join(",");
   const nodes = document.querySelectorAll(sel);
-  const out = [];
-  let seq = 1;
+  const raw = [];
   const vw = window.innerWidth || 1280;
   const vh = window.innerHeight || 800;
   const sx = window.screenX || 0;
   const sy = (window.screenY || 0) + Math.max(0, (window.outerHeight || vh) - vh);
-  for (let i = 0; i < nodes.length && out.length < 55; i++) {
+  const modalSel = '[role="dialog"],[aria-modal="true"],.modal.show,.ui-dialog,.p-dialog,.cdk-overlay-pane';
+  for (let i = 0; i < nodes.length && raw.length < 75; i++) {
     const el = nodes[i];
     const r = el.getBoundingClientRect();
     if (r.width < 8 || r.height < 8) continue;
     if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
     const st = window.getComputedStyle(el);
     if (st.visibility === "hidden" || st.display === "none" || parseFloat(st.opacity || "1") < 0.05) continue;
+    const cx = Math.min(vw - 2, Math.max(2, Math.round(r.left + r.width / 2)));
+    const cy = Math.min(vh - 2, Math.max(2, Math.round(r.top + r.height / 2)));
+    const topHit = document.elementFromPoint(cx, cy);
+    if (topHit && topHit !== el && !el.contains(topHit) && !topHit.contains(el)) {
+      const hitModal = topHit.closest ? topHit.closest(modalSel + ",.ui-widget-overlay,.modal-backdrop,.p-dialog-mask") : null;
+      const myModal = el.closest ? el.closest(modalSel) : null;
+      if (hitModal && hitModal !== myModal) continue;
+    }
     const tag = (el.tagName || "").toLowerCase();
+    const roleAttr = (el.getAttribute("role") || "").toLowerCase();
+    const cls = typeof el.className === "string" ? el.className.toLowerCase() : "";
     const type = (el.getAttribute("type") || "").toLowerCase();
     const isPw = tag === "input" && type === "password";
     const label = (
@@ -33,27 +63,52 @@ const EXTRACT_FN = () => {
       .trim()
       .slice(0, 80);
     if (!label && tag !== "input" && tag !== "textarea" && !el.isContentEditable) continue;
+    const isAlert = roleAttr === "alert" || cls.indexOf("toast") !== -1 || cls.indexOf("alert-danger") !== -1;
+    const isOption = roleAttr === "option" || cls.indexOf("autocomplete") !== -1;
+    const inModal = Boolean(el.closest && el.closest(modalSel));
     const role = isPw
       ? "password"
-      : tag === "a"
-        ? "DOMLink"
-        : tag === "input" || tag === "textarea" || el.isContentEditable
-          ? "DOMInput"
-          : "DOMButton";
+      : isAlert
+        ? "DOMAlert"
+        : isOption
+          ? "DOMOption"
+          : tag === "a"
+            ? "DOMLink"
+            : tag === "input" || tag === "textarea" || el.isContentEditable
+              ? "DOMInput"
+              : "DOMButton";
     const val = !isPw && typeof el.value === "string" && el.value ? el.value.slice(0, 50) : null;
-    el.setAttribute("data-dot-id", String(seq));
-    out.push({
-      dom_id: seq,
+    const prio = isAlert || isOption || inModal ? 0 : 1;
+    raw.push({
+      el,
+      prio,
       role,
       label: label || role,
       value: val,
       is_password: isPw,
-      x: Math.round(sx + r.left + r.width / 2),
-      y: Math.round(sy + r.top + r.height / 2),
+      x: Math.round(sx + cx),
+      y: Math.round(sy + cy),
       w: Math.round(r.width),
       h: Math.round(r.height),
     });
-    seq++;
+  }
+  raw.sort((a, b) => a.prio - b.prio);
+  const out = [];
+  for (let j = 0; j < raw.length && out.length < 55; j++) {
+    const it = raw[j];
+    const id = j + 1;
+    it.el.setAttribute("data-dot-id", String(id));
+    out.push({
+      dom_id: id,
+      role: it.role,
+      label: it.label,
+      value: it.value,
+      is_password: it.is_password,
+      x: it.x,
+      y: it.y,
+      w: it.w,
+      h: it.h,
+    });
   }
   return JSON.stringify(out);
 };

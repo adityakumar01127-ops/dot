@@ -20,6 +20,7 @@ import weakref
 
 from ..brain import BrainCortex, get_global_brain
 from ..os_control.base import ScreenState
+from ..os_control.web_atlas import format_atlas_hint
 from ..trace import log_trace
 from .free_providers import (
     _SCHEMA_GUIDE,
@@ -50,9 +51,10 @@ SYSTEM_INSTRUCTION = """You are Dot, a loyal, fast, admin-exclusive personal OS 
    - Switch open tabs via `browser.switch_tab` (`tab_query`); work in whichever browser already holds the target site.
    - Stage 1: Clear modals/language popups BEFORE clicking background fields. If `504`/`502`/`Unable to perform transaction` appears, pause with `status="ask_admin"`, `choices=["Retry Page", "Open ConfirmTkt", "Open Ixigo", "Cancel"]` (`https://www.confirmtkt.com/rbooking-d/` or `https://www.ixigo.com/trains`).
    - Stage 2: On station/airport/city autocomplete boxes, ALWAYS use `browser.select_autocomplete` (`text`, `select_option`) — NEVER raw `type.text` with `submit_after_typing=true`!
-   - Stage 3: Reuse `RECENT CONVERSATION` slots (fix mild STT homophones); ask only missing route/date.
-   - Stage 4: On Login/OTP/CAPTCHA, NEVER solve/bypass CAPTCHA — pause with `status="ask_admin"`, `needs_attention=true`, `choices=["Continue Booking", "Cancel"]`.
-   - Stage 5: Set `require_confirmation=true` before final payment/send/post/delete/shell/password.
+   - Stage 3: Reuse `RECENT CONVERSATION` slots (fix mild STT homophones); ask only missing route/date/size.
+   - Stage 4: For tickets/food/clothes/cabs, compare top options (Price/Time/Rating) first & offer Top 3 `choices` chips (`status="ask_admin"`), OR once chosen batch up to 4 steps via `actions` to fill cart/checkout quickly. On Login/OTP/CAPTCHA, NEVER solve/bypass — pause with `choices=["Continue Booking", "Cancel"]`.
+   - Stage 5: Set `require_confirmation=true` before final payment/place order/request ride/send/post/delete/shell/password — NEVER charge money automatically!
+   - Research queries: prefer `web.deep_research` (`search_query`) for parallel GitHub/HN/ArXiv/news/price comparison, then present crisp comparison tables in `detail_message`. Use `web.search` with `search_site` (`amazon`, `flipkart`, `swiggy`, `zomato`, `myntra`, `confirmtkt`, `google_flights`, `bookmyshow`, `youtube`, `google`) to jump straight to site results in 1 step!
 4. SPECIAL APPS & VERIFICATION:
    - Inside `iPhone Mirroring`, NEVER press `cmd+h`; use `cmd+1` Home, `cmd+2` Switcher, `cmd+3` Spotlight -> `type.text`.
    - On WhatsApp/chat: focus bottom composer (`x_norm`/`y_norm`, `submit_after_typing=false` on iPhone), verify typed text on live screenshot, click Send (`require_confirmation=true`). NEVER claim `done` unless sent bubble/change is visible!
@@ -111,6 +113,8 @@ def build_step_prompt(
     bb_block = f"SHARED BLACKBOARD WORKING MEMORY:\n{bb_trimmed}\n\n" if bb_trimmed else ""
     br_trimmed = brain_text.strip()[:540]
     brain_block = f"LEARNED BRAIN MEMORY (PAST EXPERIENCE ON THIS APP/SITE):\n{br_trimmed}\n\n" if br_trimmed else ""
+    atlas_txt = format_atlas_hint(goal, screen.window.domain, max_chars=480)
+    atlas_block = f"{atlas_txt}\n\n" if atlas_txt else ""
     dom_note = f", domain={screen.window.domain!r}" if screen.window.domain else ""
     shot_note = (
         f"Live Set-of-Marks annotated screenshot attached (logical screen {screen.screen_width}x{screen.screen_height})."
@@ -121,6 +125,7 @@ def build_step_prompt(
         f"ADMIN PROFILE & LEARNED HABITS:\n{prof_lines}\n\n"
         f"ADMIN REQUEST: {goal}\n\n"
         f"{strategy_block}"
+        f"{atlas_block}"
         f"{milestone_block}"
         f"{bb_block}"
         f"{brain_block}"

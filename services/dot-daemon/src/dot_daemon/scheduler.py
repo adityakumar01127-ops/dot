@@ -29,8 +29,9 @@ TaskStatus = Literal["queued", "running", "done", "failed", "cancelled"]
 
 _GUI_REQUIRED_RE = re.compile(
     r"\b(click|double\s*click|right\s*click|tap|scroll|type\s+in|paste\s+into|whatsapp|linkedin|irctc|"
-    r"makemytrip|book\s+.*ticket|checkout|buy\s+|login|sign\s+in|switch\s+.*tab|go\s+to\s+.*tab|"
-    r"airdrop|select\s+.*photo|iphone\s+mirroring|close\s+.*(?:app|window|safari|chrome|opera)|quit\s+)\b",
+    r"confirmtkt|ixigo|makemytrip|bookmyshow|swiggy|zomato|amazon|flipkart|myntra|uber|ola|rapido|"
+    r"book\s+.*(?:ticket|flight|movie|cab)|order\s+.*(?:food|clothes)|checkout|buy\s+|login|sign\s+in|"
+    r"switch\s+.*tab|go\s+to\s+.*tab|airdrop|select\s+.*photo|iphone\s+mirroring|close\s+.*(?:app|window|safari|chrome|opera)|quit\s+)\b",
     re.IGNORECASE,
 )
 

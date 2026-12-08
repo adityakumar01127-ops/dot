@@ -39,7 +39,8 @@ _SCHEMA_GUIDE = (
     '"key": str, "modifiers": [str], "scroll_dy": int, "wait_seconds": float, '
     '"file_query": str, "file_path": str, "system_command": str, "system_value": int, '
     '"share_method": str, "settings_pane": str, "shell_command": str, '
-    '"target_label": str, "require_confirmation": bool} | null}'
+    '"target_label": str, "require_confirmation": bool} | null, '
+    '"actions": [PlannedAction] (optional batch of <=4 actions for fast 1-step multi-field form fills) | null}'
 )
 
 _VISION_HINTS = ("vl", "vision", "llava", "gemma3", "gemma-3", "gemma4", "gemma-4", "minicpm", "moondream", "pixtral", "4o", "scout", "maverick")
@@ -190,12 +191,29 @@ def _normalize_step_plan_dict(data: Any) -> Any:
     if not isinstance(data, dict):
         return data
     action = data.get("action")
+    raw_actions = data.get("actions")
+    if isinstance(raw_actions, list) and not action and len(raw_actions) == 1:
+        action = raw_actions[0]
+        data["action"] = action
+        data["actions"] = None
+    candidates = [a for a in ([action] + (raw_actions if isinstance(raw_actions, list) else [])) if isinstance(a, dict)]
+    for act_idx, cur_action in enumerate(candidates):
+        normalized_act = _normalize_single_action_dict(cur_action)
+        if act_idx == 0 and isinstance(action, dict):
+            data["action"] = normalized_act
+        elif isinstance(raw_actions, list):
+            target_pos = act_idx - (1 if isinstance(action, dict) else 0)
+            if 0 <= target_pos < len(raw_actions):
+                raw_actions[target_pos] = normalized_act
+    return data
+
+
+def _normalize_single_action_dict(action: dict[str, Any]) -> dict[str, Any]:
     if isinstance(action, dict):
         # Flatten nested {"kind": ..., "args": {...}} if a model wrapped arguments
         if isinstance(action.get("args"), dict):
             merged = {**action["args"], **{k: v for k, v in action.items() if k != "args"}}
             action = merged
-            data["action"] = action
         kind = str(action.get("kind") or "")
         if kind in {"app.open", "app.quit"} and not action.get("app"):
             for alias in ("app_name", "application", "name", "target_app"):
@@ -268,7 +286,7 @@ def _normalize_step_plan_dict(data: Any) -> Any:
             action["share_method"] = action["method"]
         elif kind == "system.open_settings" and not action.get("settings_pane") and action.get("pane"):
             action["settings_pane"] = action["pane"]
-        elif kind in {"browser.dom_click", "browser.dom_type", "browser.select_autocomplete"}:
+        elif kind in {"click", "browser.dom_click", "browser.dom_type", "browser.select_autocomplete"}:
             if action.get("element_id") is None and action.get("dom_id") is not None:
                 action["element_id"] = int(action["dom_id"])
             if kind == "browser.select_autocomplete":
@@ -279,12 +297,17 @@ def _normalize_step_plan_dict(data: Any) -> Any:
                         if action.get(alias):
                             action["select_option"] = str(action[alias])
                             break
-        elif kind in {"click", "double_click", "right_click"}:
+            if kind == "click":
+                if action.get("x_norm") is None and isinstance(action.get("x"), (int, float)) and 0 <= action["x"] <= 1000:
+                    action["x_norm"] = int(round(action["x"]))
+                if action.get("y_norm") is None and isinstance(action.get("y"), (int, float)) and 0 <= action["y"] <= 1000:
+                    action["y_norm"] = int(round(action["y"]))
+        elif kind in {"double_click", "right_click"}:
             if action.get("x_norm") is None and isinstance(action.get("x"), (int, float)) and 0 <= action["x"] <= 1000:
                 action["x_norm"] = int(round(action["x"]))
             if action.get("y_norm") is None and isinstance(action.get("y"), (int, float)) and 0 <= action["y"] <= 1000:
                 action["y_norm"] = int(round(action["y"]))
-    return data
+    return action
 
 
 def parse_step_plan_payload(raw: str) -> StepPlan:

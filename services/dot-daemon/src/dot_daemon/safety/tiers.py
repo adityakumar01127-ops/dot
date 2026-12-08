@@ -41,6 +41,8 @@ TIER2_KINDS = frozenset({
 TIER2_LABEL_RE = re.compile(
     r"\b(delet(?:e|ing)|remov(?:e|ing)|trash(?:ing)?|eras(?:e|ing)|send(?:ing)?|submit(?:ting)?|"
     r"post(?:ing)?|publish(?:ing)?|pay(?:ing|ment)?|checkout|purchas(?:e|ing)|buy(?:ing)?|"
+    r"place\s+(?:your\s+)?order|proceed\s+to\s+pay|make\s+payment|complete\s+booking|"
+    r"request\s+(?:uber|ride|cab)|book\s+now|upi|netbanking|credit\s+card|debit\s+card|"
     r"transfer(?:ring)?|sudo|format|uninstall(?:ing)?|empty\s+trash|confirm\s+order|bhej(?:na|o| raha)?)\b",
     re.IGNORECASE,
 )

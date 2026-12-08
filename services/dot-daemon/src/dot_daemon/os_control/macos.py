@@ -723,17 +723,24 @@ class MacOSAdapter:
                 time.sleep(0.25)
             return f"opened {url}"
         if k == "web.search":
+            from .web_atlas import build_direct_search_url
+
             site = str(a.get("site", "youtube")).strip().lower()
             query = str(a.get("query", "")).strip()
             if not query:
                 raise ValueError("web.search requires query")
             q = urllib.parse.quote_plus(query)
-            if "google" in site:
+            atlas_url = build_direct_search_url(site, query)
+            if atlas_url and site not in {"youtube", "google"}:
+                url = atlas_url
+            elif "google" in site and "flight" not in site:
                 url = f"https://www.google.com/search?q={q}"
+            elif atlas_url:
+                url = atlas_url
             else:
                 url = f"https://www.youtube.com/results?search_query={q}"
             subprocess.run(["open", url], check=True, timeout=10)
-            time.sleep(1.5)
+            time.sleep(1.2)
             return f"searched {query!r} on {site}"
         if k == "media.play":
             from .media import resolve_youtube_watch_url

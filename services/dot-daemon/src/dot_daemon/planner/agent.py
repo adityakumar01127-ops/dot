@@ -41,7 +41,9 @@ MAX_COMPOUND_STEPS = 24
 _COMPOUND_CUE_RE = re.compile(
     r"\b(and\s+then|after\s+that|copy\s*(?:and\s*)?paste|research.*(?:post|linkedin|email|x\b|ppt|presentation)|"
     r"chatgpt.*linkedin|linkedin.*post|book(?:ing)?\b|reserve|reservation|train\b|flight\b|hotel\b|bus\s+ticket|"
+    r"movie\b|cinema\b|bookmyshow|cab\b|taxi\b|uber\b|ola\b|rapido\b|"
     r"ticket|travel\b|from\s+[a-z]{2,}(?:\s+[a-z]{2,})?\s+to\s+[a-z]{2,}|irctc|confirmtkt|ixigo|makemytrip|redbus|cleartrip|"
+    r"swiggy|zomato|amazon|flipkart|myntra|clothes|food|compare\s+price|"
     r"fill\s+.*form|checkout|buy\s+|purchase|order\s+|apply\s+for|register\s+for|"
     r"make\s+.*ppt|create\s+.*ppt|presentation|slides|powerpoint|keynote)\b",
     re.IGNORECASE,
@@ -787,52 +789,73 @@ class AgentLoop:
                     self.conversation_context = self.conversation_context[-10:]
                     return await self._deliver_response(plan, input_source)
 
-                if plan.status == "cannot_complete" or plan.action is None:
+                planned_batch: list[PlannedAction] = (
+                    list(plan.actions[:4])
+                    if plan.actions
+                    else ([plan.action] if plan.action is not None else [])
+                )
+                if plan.status == "cannot_complete" or not planned_batch:
                     episode_outcome = "blocked"
                     self._pending_workflow_goal = None
                     self.conversation_context.append(f"Admin: {goal} -> Blocked ({plan.thought[:140]})")
                     self.conversation_context = self.conversation_context[-10:]
                     return await self._deliver_response(plan, input_source)
 
-                try:
-                    spec = resolve_planned_action(plan.action, screen, plan.hud_verb)
-                except Exception as e:
-                    log.warning("invalid planned action %s: %s", plan.action, e)
-                    history.append(f"invalid action ({e}) — retry with valid coordinates/args")
-                    continue
+                last_spec: Optional[ActionSpec] = None
+                last_res = None
+                batch_failed = False
+                for b_idx, p_act in enumerate(planned_batch):
+                    try:
+                        spec = resolve_planned_action(p_act, screen, plan.hud_verb)
+                    except Exception as e:
+                        log.warning("invalid planned action %s: %s", p_act, e)
+                        history.append(f"invalid action ({e}) — retry with valid coordinates/args")
+                        batch_failed = True
+                        break
 
-                await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
-                res = await self.rt.router.execute(spec, keep_acting=True)
-                log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail)
-                step_records.append(StepRecord(
-                    step=step_idx,
-                    app_name=screen.window.app_name or "",
-                    domain=screen.window.domain or "",
-                    action_kind=spec.kind,
-                    target_label=spec.target_label or "",
-                    status=res.status,
-                    detail=res.detail or "",
-                ))
-                # Record strictly factual primitive results (never the model's optimistic hud_verb!)
-                # so the model must verify completion against the live screenshot instead of trusting past claims.
-                verify_note = (
-                    " — verify visually on live screenshot before claiming done"
-                    if spec.kind in _DIFF_VERIFIED_KINDS
-                    else ""
-                )
-                history.append(f"[{spec.kind}] -> {res.status} ({_format_history_detail(res.detail or '', screen)}){verify_note}")
+                    await self.rt.set_state("ACTING", label=(plan.hud_verb or spec.kind)[:48])
+                    res = await self.rt.router.execute(spec, keep_acting=True)
+                    log_trace("os_action", kind=spec.kind, tier=res.tier, status=res.status, detail=res.detail, batch_idx=b_idx if len(planned_batch) > 1 else None)
+                    step_records.append(StepRecord(
+                        step=step_idx,
+                        app_name=screen.window.app_name or "",
+                        domain=screen.window.domain or "",
+                        action_kind=spec.kind,
+                        target_label=spec.target_label or "",
+                        status=res.status,
+                        detail=res.detail or "",
+                    ))
+                    verify_note = (
+                        " — verify visually on live screenshot before claiming done"
+                        if spec.kind in _DIFF_VERIFIED_KINDS
+                        else ""
+                    )
+                    history.append(f"[{spec.kind}] -> {res.status} ({_format_history_detail(res.detail or '', screen)}){verify_note}")
 
-                if res.status in {"denied", "aborted"}:
-                    episode_outcome = res.status
-                    self._pending_workflow_goal = None
-                    log.info("goal stopped because step %d returned %s", step_idx, res.status)
-                    return res.status
+                    if res.status in {"denied", "aborted"}:
+                        episode_outcome = res.status
+                        self._pending_workflow_goal = None
+                        log.info("goal stopped because step %d returned %s", step_idx, res.status)
+                        return res.status
 
-                if res.status == "ok":
+                    last_spec = spec
+                    last_res = res
+                    if res.status == "error":
+                        batch_failed = True
+                        break
                     executed_specs.append(spec)
-                    pending_reality_check = (spec, plan.expected_outcome, screen)
                     if spec.kind != "wait" and plan.completed_milestone is None and tracker.is_multi_milestone:
                         tracker.advance_one()
+                    if len(planned_batch) > 1 and b_idx + 1 < len(planned_batch):
+                        await asyncio.sleep(0.18)
+
+                if batch_failed or last_spec is None or last_res is None:
+                    continue
+
+                spec = last_spec
+                res = last_res
+                if res.status == "ok":
+                    pending_reality_check = (spec, plan.expected_outcome, screen)
                     if spec.kind in _DIFF_VERIFIED_KINDS and curr_raw:
                         fx_fy: Optional[tuple[int, int]] = (
                             (int(spec.args["x"]), int(spec.args["y"]))

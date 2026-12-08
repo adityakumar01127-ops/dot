@@ -203,7 +203,11 @@ class StepPlan(BaseModel):
         description="Concrete visual/UI state expected on screen right after `action` executes (e.g. 'To field displays PATNA JN - PNBE', 'Opera window is frontmost').",
     )
     action: Optional[PlannedAction] = Field(
-        default=None, description="Required when status == 'continue'; omit otherwise."
+        default=None, description="Single primary action when status == 'continue' (omit if `actions` batch is set).",
+    )
+    actions: Optional[list[PlannedAction]] = Field(
+        default=None,
+        description="Optional fast batch of up to 4 safe actions executed sequentially in ONE step (e.g. select From + To + Click Search, or pick Size + Add to Cart). Each sub-action still passes deterministic Tier 0/1/2 safety checks.",
     )
 
 
