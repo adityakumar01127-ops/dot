@@ -574,9 +574,12 @@ class BrainCortex:
 
         with self._lock:
             if ok:
-                self._provider_surge_models.pop(prov, None)
-                self._provider_surge_since.pop(prov, None)
-                self._provider_surge_open_until.pop(prov, None)
+                # Only clear provider-wide surge circuit when a model actually responds crisply (< 5s),
+                # so a slow 7.7s fallback doesn't reset the 503 circuit while primary models are still dying!
+                if latency_ms < 5000:
+                    self._provider_surge_models.pop(prov, None)
+                    self._provider_surge_since.pop(prov, None)
+                    self._provider_surge_open_until.pop(prov, None)
             elif is_surge_error:
                 since = self._provider_surge_since.get(prov, now_mono)
                 if (now_mono - since) > 25.0:

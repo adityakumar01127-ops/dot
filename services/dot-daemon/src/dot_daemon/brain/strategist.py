@@ -187,7 +187,7 @@ _DEBATE_SYSTEM_PROMPT = (
 class PreFlightStrategist:
     """System-2 Pre-Flight Strategy Debate + Mid-Run Tactical Pivot."""
 
-    def __init__(self, text_caller: Optional[TextLLMCaller] = None, timeout_s: float = 1.4) -> None:
+    def __init__(self, text_caller: Optional[TextLLMCaller] = None, timeout_s: float = 0.8) -> None:
         self._caller: TextLLMCaller = text_caller or call_fast_text_llm
         self.timeout_s = timeout_s
 
@@ -206,6 +206,18 @@ class PreFlightStrategist:
         domain: Optional[str],
         wisdom: RecalledWisdom,
     ) -> StrategyContract:
+        # Sub-millisecond fast-path: use curated domain heuristic directly whenever recognized
+        # (saves ~1.4s per complex run and avoids weak off-tool LLM suggestions).
+        g = goal.lower()
+        if any(
+            k in g
+            for k in (
+                "train", "flight", "ticket", "book", "irctc", "confirmtkt", "ixigo", "makemytrip",
+                "claude", "chatgpt", "gemini", "whatsapp", "linkedin", "html", "dashboard", "csv",
+            )
+        ):
+            return build_heuristic_strategy(goal, app_name, domain)
+
         prior = wisdom.format_for_prompt(max_chars=260)
         user_msg = (
             f"GOAL: {goal}\n"

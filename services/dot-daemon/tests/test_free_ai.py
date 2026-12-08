@@ -30,7 +30,7 @@ from dot_daemon.voice_router import VoiceIntentRouter
 
 
 def test_gemma4_free_pool_and_error_classification(monkeypatch):
-    assert FALLBACK_GEMINI_MODELS[0] == "gemini-3.5-flash-lite"
+    assert FALLBACK_GEMINI_MODELS[0] == "gemini-3.1-flash-lite"
     assert "gemma-4-26b-a4b-it" in FALLBACK_GEMINI_MODELS[:3]
     assert classify_provider_error(RuntimeError("504 DEADLINE_EXCEEDED"))[0] == "transient"
     assert classify_provider_error(RuntimeError("RESOURCE_EXHAUSTED 429"))[0] == "quota"

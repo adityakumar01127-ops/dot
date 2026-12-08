@@ -708,11 +708,19 @@ class MacOSAdapter:
             )
             return f"quit {resolved}"
         if k == "url.open":
+            from .browser_bridge import extract_browser_dom_elements, is_browser_app
+
             url = str(a.get("url", "")).strip()
             if not url.startswith(("http://", "https://")):
                 raise ValueError("url.open requires http(s) URL")
             subprocess.run(["open", url], check=True, timeout=10)
-            time.sleep(1.0)
+            time.sleep(0.55)
+            deadline = time.monotonic() + 1.45
+            while time.monotonic() < deadline:
+                w = self.active_window()
+                if is_browser_app(w.app_name) and len(extract_browser_dom_elements(w.app_name, 1)) >= 2:
+                    break
+                time.sleep(0.25)
             return f"opened {url}"
         if k == "web.search":
             site = str(a.get("site", "youtube")).strip().lower()

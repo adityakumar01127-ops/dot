@@ -220,7 +220,7 @@ def test_gemini_planner_failover_cooldown():
     assert p._candidate_models()[0] == "gemini-4-hydrogen"
     p._cooldown_until["gemini-4-hydrogen"] = 1e12
     cands = p._candidate_models()
-    assert cands[0] == "gemini-3.5-flash-lite"
+    assert cands[0] == "gemini-3.1-flash-lite"
     assert "gemini-4-hydrogen" not in cands
 
 

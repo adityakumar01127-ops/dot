@@ -48,9 +48,14 @@ def test_preflight_strategy_debate_skips_simple_and_debates_complex() -> None:
     proven = RecalledWisdom(strategy_hint="url.open -> select_autocomplete (verified 3x on irctc.co.in)")
     assert not strat.should_debate("Book a train ticket from New Delhi to Patna", proven, step_budget=24)
 
-    contract = asyncio.run(strat.debate("Book a train ticket from New Delhi to Patna", "Safari", "irctc.co.in", empty_wisdom))
+    # Known high-leverage domains (ticket booking) return curated sub-millisecond strategy (0ms network wait!)
+    fast_contract = asyncio.run(strat.debate("Book a train ticket from New Delhi to Patna", "Safari", "irctc.co.in", empty_wisdom))
+    assert fast_contract.source == "heuristic"
+    assert "browser.select_autocomplete" in fast_contract.chosen_approach
+
+    # Unfamiliar complex workflows consult fast-lane LLM debate
+    contract = asyncio.run(strat.debate("Open Figma and Notion to sync design tokens", "Finder", None, empty_wisdom))
     assert contract.source == "llm_debate"
-    assert "browser.select_autocomplete" in contract.chosen_approach
     assert len(contract.checkpoints) == 3
 
     prompt = build_step_prompt(

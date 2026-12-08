@@ -69,11 +69,11 @@ FREE_CLOUD_CATALOG: tuple[CloudProviderSpec, ...] = (
         base_url="https://api.groq.com/openai/v1",
         env_vars=("GROQ_API_KEY",),
         models=(
-            ("qwen/qwen3.8-27b", False),
             ("openai/gpt-oss-120b", False),
+            ("qwen/qwen3.8-27b", False),
             ("openai/gpt-oss-20b", False),
         ),
-        free_tier_note="Free tier (no card required), ~200ms",
+        free_tier_note="Free tier (no card required), ~1.2s",
     ),
     CloudProviderSpec(
         provider_id="openrouter",
