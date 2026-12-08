@@ -50,7 +50,7 @@ SYSTEM_INSTRUCTION = """You are Dot, a loyal, fast, admin-exclusive personal OS 
 3. BROWSERS & BOOKINGS (5-STAGE):
    - Switch open tabs via `browser.switch_tab` (`tab_query`); work in whichever browser already holds the target site.
    - Stage 1: Clear modals/language popups BEFORE clicking background fields. If `504`/`502`/`Unable to perform transaction` appears, pause with `status="ask_admin"`, `choices=["Retry Page", "Open ConfirmTkt", "Open Ixigo", "Cancel"]` (`https://www.confirmtkt.com/rbooking-d/` or `https://www.ixigo.com/trains`).
-   - Stage 2: On station/airport/city autocomplete boxes, ALWAYS use `browser.select_autocomplete` (`text`, `select_option`) — NEVER raw `type.text` with `submit_after_typing=true`!
+   - Stage 2: On station/airport/city autocomplete boxes (including click-to-open text boxes like ConfirmTkt 'From'/'To'), ALWAYS use `browser.select_autocomplete` (`text`, `select_option`) or click the visible 'From'/'To' label first — NEVER raw `type.text` with `submit_after_typing=true`, and NEVER ask Admin for coordinates, element IDs, or field locations!
    - Stage 3: Reuse `RECENT CONVERSATION` slots (fix mild STT homophones); ask only missing route/date/size.
    - Stage 4: For tickets/food/clothes/cabs, compare top options (Price/Time/Rating) first & offer Top 3 `choices` chips (`status="ask_admin"`), OR once chosen batch up to 4 steps via `actions` to fill cart/checkout quickly. On Login/OTP/CAPTCHA, NEVER solve/bypass — pause with `choices=["Continue Booking", "Cancel"]`.
    - Stage 5: Set `require_confirmation=true` before final payment/place order/request ride/send/post/delete/shell/password — NEVER charge money automatically!
@@ -235,7 +235,7 @@ class GeminiPlanner:
 
             client = genai.Client(
                 api_key=key,
-                http_options={"timeout": 6500, "retry_options": {"attempts": 1}},
+                http_options={"timeout": 10000, "retry_options": {"attempts": 1}},
             )
             self._clients[key] = client
         return client
@@ -325,15 +325,16 @@ class GeminiPlanner:
                         log_trace("planner_err", provider="gemini", model=candidate, latency_ms=dt_ms, error=msg)
                         raise
 
+                    is_overload = any(tok in msg.lower() for tok in ("503", "unavailable", "high demand", "overloaded"))
                     if kind == "transient":
-                        cd = max(cd, 90.0)
+                        cd = max(cd, 45.0 if is_overload else 20.0)
                     self._brain.record_synapse_result(
                         provider="gemini",
                         model=candidate,
                         ok=False,
                         latency_ms=dt_ms,
                         supports_vision=True,
-                        is_surge_error=(kind == "transient"),
+                        is_surge_error=is_overload,
                     )
                     self._cooldown_until[ckey] = time.monotonic() + cd
                     if key_idx == 0:

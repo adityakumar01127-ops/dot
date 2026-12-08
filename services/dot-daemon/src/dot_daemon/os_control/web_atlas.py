@@ -29,8 +29,8 @@ WEB_ATLAS: tuple[WebPlaybook, ...] = (
         category="train",
         title="ConfirmTkt Trains",
         search_url_template="https://www.confirmtkt.com/rbooking-d/",
-        selectors_hint="From/To autocomplete inputs, Date strip (Today/Tomorrow), SEARCH CTA, Train availability cards (SL/3A/2A/1A prices & WL/AVL).",
-        flow_steps="1) Prefer ConfirmTkt/Ixigo first to compare live train prices & seat availability cleanly; 2) Select stations via `browser.select_autocomplete`, pick date, click Search; 3) Present top 3 trains (Time / Class / Fare / Availability) as 1-click chips, then prefill up to payment.",
+        selectors_hint="From / To clickable station cards (click 'From' or 'To' label/box to reveal 'Search for a station/city' input, or use `browser.select_autocomplete`), Departure Date card, SEARCH CTA, Train availability cards.",
+        flow_steps="1) Prefer ConfirmTkt/Ixigo first to compare live train prices & seat availability cleanly; 2) If 'From'/'To' shows as clickable text/box without an input, use `browser.select_autocomplete` targeting that element/coords (or click 'From'/'To' first to open the station search box, then `browser.select_autocomplete`), pick date from calendar, click SEARCH; 3) Present top 3 trains (Time / Class / Fare / Availability) as 1-click chips, then prefill up to payment.",
         payment_boundary="Proceed to Pay / UPI / Payment gateway -> STOP cleanly for manual Admin payment.",
     ),
     WebPlaybook(

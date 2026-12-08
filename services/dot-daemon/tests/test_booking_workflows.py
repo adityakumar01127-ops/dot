@@ -13,7 +13,7 @@ from dot_daemon.planner.agent import (
     resolve_planned_action,
 )
 from dot_daemon.planner.free_providers import parse_step_plan_payload
-from dot_daemon.planner.schema import StepPlan
+from dot_daemon.planner.schema import PlannedAction, StepPlan
 from dot_daemon.runtime import DotRuntime
 from dot_daemon.safety.tiers import ActionSpec, Tier, classify
 
@@ -143,3 +143,137 @@ def test_dom_prioritization_and_dropdown_option_matching() -> None:
     picked = match_dropdown_element(merged, "PATNA JN - PNBE", input_xy=(552, 416))
     assert picked is not None
     assert "PATNA JN" in picked.label
+
+
+def test_dropdown_matcher_never_hits_new_tab_chrome() -> None:
+    elements = [
+        UIElement(id=1, role="AXButton", label="New Tab", x=1405, y=59, width=36, height=52),
+        UIElement(id=2, role="AXButton", label="SEARCH", x=1096, y=416, width=240, height=81),
+        UIElement(id=3, role="AXStaticText", label="From", x=336, y=416, width=45, height=23),
+    ]
+    # Exact failure from tsk-ab2cd44f step 13: "New Delhi - NDLS" must NEVER match "New Tab"
+    assert match_dropdown_element(elements, "New Delhi - NDLS", input_xy=(412, 413)) is None
+
+    # When web AXStaticText renders the actual station suggestion, it matches cleanly
+    elements.append(
+        UIElement(id=4, role="AXStaticText", label="New Delhi - NDLS", x=412, y=495, width=180, height=26)
+    )
+    picked = match_dropdown_element(elements, "New Delhi - NDLS", input_xy=(412, 413))
+    assert picked is not None
+    assert picked.id == 4
+
+
+def test_url_open_preserves_requested_or_active_browser(monkeypatch) -> None:
+    from dot_daemon.os_control import macos as macos_mod
+    from dot_daemon.os_control.macos import MacOSAdapter
+
+    planned = PlannedAction(kind="url.open", app="Opera", url="https://www.confirmtkt.com/rbooking-d/")
+    screen = ScreenState(window=WindowInfo("Opera", 10, "Claude"), screen_width=1440, screen_height=900, elements=[])
+    spec = resolve_planned_action(planned, screen, "Open booking site")
+    assert spec.args["app"] == "Opera"
+    assert spec.args["url"] == "https://www.confirmtkt.com/rbooking-d/"
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(macos_mod, "_resolve_macos_target", lambda app: (["open", "-a", app], app))
+    monkeypatch.setattr(
+        macos_mod.subprocess,
+        "run",
+        lambda cmd, **kwargs: calls.append(list(cmd)),
+    )
+    monkeypatch.setattr(macos_mod.time, "sleep", lambda _s: None)
+    adapter = MacOSAdapter()
+    monkeypatch.setattr(adapter, "active_window", lambda: WindowInfo("Opera", 10, "ConfirmTkt"))
+    adapter.perform(spec)
+    assert calls and calls[0] == ["open", "-a", "Opera", "https://www.confirmtkt.com/rbooking-d/"]
+
+    # Even without explicit `app`, keep active Opera instead of jumping to default Safari
+    calls.clear()
+    adapter.perform(ActionSpec(kind="url.open", args={"url": "https://www.confirmtkt.com/rbooking-d/"}))
+    assert calls and calls[0] == ["open", "-a", "Opera", "https://www.confirmtkt.com/rbooking-d/"]
+
+
+def test_agent_blocks_coordinate_asking_ask_admin() -> None:
+    from types import SimpleNamespace
+    from dot_daemon.planner.agent import AgentLoop
+    from dot_daemon.safety.tiers import Tier
+
+    class _MockOS:
+        def observe_screen(self, include_screenshot: bool = True) -> ScreenState:
+            return ScreenState(
+                window=WindowInfo("Safari", 1, "ConfirmTkt", domain="confirmtkt.com"),
+                screen_width=1440,
+                screen_height=900,
+                elements=[
+                    UIElement(id=1, role="AXStaticText", label="From", x=336, y=416, width=45, height=23),
+                    UIElement(id=2, role="AXButton", label="SEARCH", x=1096, y=416, width=240, height=81),
+                ],
+            )
+
+    class _MockRouter:
+        adapter = _MockOS()
+
+        async def execute(self, spec: ActionSpec, keep_acting: bool = True):
+            return SimpleNamespace(status="ok", tier=Tier.T1, detail="clicked From")
+
+    class _MockRuntime:
+        os_adapter = _MockOS()
+        router = _MockRouter()
+        tts = None
+        state = "ACTING"
+        hud = SimpleNamespace(state="ACTING")
+
+        async def set_state(self, state: str, **kwargs) -> None:
+            self.state = state
+            self.hud.state = state
+
+    class _MockPlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan_step(self, goal, screen, history, conversation_context, admin_profile="", **kwargs) -> StepPlan:
+            self.calls += 1
+            if self.calls == 1:
+                return StepPlan(
+                    thought="Fields aren't identified, ask admin for coordinates/element IDs",
+                    status="ask_admin",
+                    hud_verb="awaiting input",
+                    detail_message="Please click on the Origin and Destination text fields (or provide their coordinates/element IDs).",
+                    choices=["Provide field locations", "Cancel"],
+                    needs_attention=True,
+                )
+            if self.calls == 2:
+                return StepPlan(
+                    thought="Click From field myself",
+                    status="continue",
+                    hud_verb="Selecting From",
+                    action=PlannedAction(kind="click", element_id=1),
+                )
+            return StepPlan(
+                thought="Completed step",
+                status="done",
+                hud_verb="All set",
+                spoken_summary="From field opened.",
+            )
+
+    planner = _MockPlanner()
+    loop = AgentLoop(_MockRuntime(), planner, step_settle_s=0.0, headless=True)
+    outcome = asyncio.run(loop.run_goal("book a train ticket, date 12dec from delhi to motihari", input_source="text"))
+    assert outcome == "done"
+    assert planner.calls == 3
+
+
+def test_reflector_ignores_chrome_new_tab_recovery(tmp_path) -> None:
+    from dot_daemon.brain import BrainCortex, ReflectionEngine, StepRecord
+
+    cortex = BrainCortex(tmp_path / "brain.db")
+    ref = ReflectionEngine(cortex)
+    res = ref.reflect_episode(
+        goal="book a train ticket",
+        outcome="ask_admin",
+        steps=[
+            StepRecord(1, "Safari", "confirmtkt.com", "click", "Select origin", "ok", changed=False, detail="click @(735,382)"),
+            StepRecord(2, "Safari", "confirmtkt.com", "browser.select_autocomplete", "New Tab", "ok", changed=True, detail="selected autocomplete 'New Tab' @(1405,59)"),
+        ],
+        duration_ms=1200,
+    )
+    assert res["lessons_added"] == 0

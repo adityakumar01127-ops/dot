@@ -225,17 +225,29 @@ def merge_prioritized_elements(
     return out
 
 
+_GENERIC_GEO_WORDS = frozenset({
+    "new", "old", "the", "and", "for", "city", "town", "road",
+    "east", "west", "north", "south", "station", "airport", "terminal", "junction", "jn",
+})
+_CHROME_SKIP_LABELS = frozenset({
+    "new tab", "tab overview", "show sidebar", "reload this page",
+    "go back", "go forward", "share", "add page to reading list",
+    "page menu", "smart search field", "tab group picker", "go down",
+})
+
+
 def match_dropdown_element(
     elements: list[UIElement],
     match_text: str,
     input_xy: Optional[tuple[int, int]] = None,
 ) -> Optional[UIElement]:
-    """Pick the best autocomplete dropdown item matching `match_text` (excluding text inputs)."""
+    """Pick the best autocomplete dropdown item matching `match_text` (excluding text inputs & browser chrome)."""
     import re as _re
 
     tokens = [t for t in _re.split(r"[^a-z0-9]+", match_text.lower()) if len(t) >= 2]
     if not tokens:
         return None
+    specific_tokens = [t for t in tokens if len(t) >= 4 and t not in _GENERIC_GEO_WORDS]
     raw = match_text.lower().strip()
     best: Optional[UIElement] = None
     best_score = 0
@@ -244,8 +256,11 @@ def match_dropdown_element(
             continue
         if input_xy is not None and abs(el.x - input_xy[0]) <= 14 and abs(el.y - input_xy[1]) <= 14:
             continue
+        if input_xy is not None and input_xy[1] >= 115 and el.y < 115:
+            # Never confuse a web page autocomplete option with Safari/Chrome top tab/toolbar buttons
+            continue
         lbl = (el.label or "").lower().strip()
-        if not lbl:
+        if not lbl or lbl in _CHROME_SKIP_LABELS:
             continue
         score = 0
         if lbl == raw:
@@ -256,10 +271,21 @@ def match_dropdown_element(
         matched_tokens = sum(1 for t in tokens if t in lbl)
         if matched_tokens == 0:
             continue
+        # Reject single generic-word accidents like "New" from "New Delhi - NDLS" hitting "New Tab"
+        if len(tokens) >= 2 and matched_tokens == 1 and specific_tokens:
+            if not any(t in lbl for t in specific_tokens):
+                continue
         word_start_hits = sum(1 for t in tokens if any(w == t or w.startswith(t) for w in lbl_words))
         score += matched_tokens * 15 + word_start_hits * 35
         if el.role in {"DOMOption", "AXRow", "AXMenuItem", "AXStaticText", "AXCell"}:
             score += 15
+        if input_xy is not None:
+            dy = el.y - input_xy[1]
+            dx = abs(el.x - input_xy[0])
+            if -10 <= dy <= 420 and dx <= 360:
+                score += 25
+            elif dy < -40 or dx > 520:
+                score -= 25
         if score > best_score:
             best_score = score
             best = el
@@ -403,8 +429,18 @@ class MacOSAdapter:
             label = str(label_raw).strip() if label_raw else ""
             val_raw = _ax_attr(AS, el, AS.kAXValueAttribute)
             val = str(val_raw).strip() if isinstance(val_raw, (str, int, float)) and str(val_raw).strip() else None
-            # Keep AXStaticText inside lists/menus/dialogs so Safari autocomplete options & modal alerts stay visible!
-            skip_web_noise = now_in_web and role == "AXStaticText" and not now_prio
+            if not label and role == "AXStaticText" and val:
+                label = val[:80]
+            # Keep short non-prose AXStaticText in web pages (SPA click-to-open fields like 'From', 'To', dates & suggestions)
+            # at priority 2, while browser chrome becomes 3 so page labels stay visible even without DOM JS.
+            is_short_web_text = False
+            skip_web_noise = False
+            if now_in_web and role == "AXStaticText" and not now_prio:
+                is_short_web_text = (
+                    2 <= len(label) <= 48
+                    and not label.endswith(".")
+                )
+                skip_web_noise = not is_short_web_text
             if (
                 not skip_web_noise
                 and role in _INTERACTIVE_ROLES
@@ -413,9 +449,20 @@ class MacOSAdapter:
                 rect = _ax_rect(AS, el)
                 if rect is not None:
                     cx, cy, w, h = rect
+                    if is_short_web_text and (w > 380 or h > 52 or cy < 115):
+                        rect = None
+                if rect is not None:
+                    cx, cy, w, h = rect
                     if 0 <= cx <= sw and 0 <= cy <= sh:
-                        # Priority: 0 = modal/dropdown list item, 1 = web page control, 2 = browser chrome/toolbar
-                        prio = 0 if now_prio else (1 if (now_in_web or not is_browser) else 2)
+                        # Priority: 0 = modal/dropdown list item, 1 = interactive web control, 2 = short web label, 3 = browser chrome
+                        if now_prio:
+                            prio = 0
+                        elif is_short_web_text:
+                            prio = 2
+                        elif now_in_web or not is_browser:
+                            prio = 1
+                        else:
+                            prio = 3
                         raw_items.append((
                             prio,
                             UIElement(
@@ -635,7 +682,7 @@ class MacOSAdapter:
         if not typed_via_dom:
             if input_xy is not None:
                 self._mouse_click(input_xy[0], input_xy[1], clicks=1)
-                time.sleep(0.14)
+                time.sleep(0.24)
             self._key_press("a", ["cmd"])
             time.sleep(0.04)
             self._key_press("backspace")
@@ -671,6 +718,32 @@ class MacOSAdapter:
         time.sleep(0.12)
         self._key_press("return")
         return f"typed {query!r} + selected top dropdown option"
+
+    def _open_url_in_target_browser(self, url: str, requested_app: str = "") -> None:
+        """Open `url` in `requested_app` (if given), or the current active browser, else macOS default."""
+        from .browser_bridge import extract_browser_dom_elements, is_browser_app
+
+        req_app = requested_app.strip()
+        cur_app = self.active_window().app_name or ""
+        target_browser = req_app or (cur_app if is_browser_app(cur_app) else "")
+        if target_browser and is_browser_app(target_browser):
+            cmd, _ = _resolve_macos_target(target_browser)
+            if len(cmd) >= 3 and cmd[0] == "open" and cmd[1] == "-a":
+                open_cmd = ["open", "-a", cmd[2], url]
+            elif len(cmd) >= 2 and cmd[0] == "open" and cmd[1].endswith(".app"):
+                open_cmd = ["open", "-a", cmd[1], url]
+            else:
+                open_cmd = ["open", "-a", target_browser, url]
+        else:
+            open_cmd = ["open", url]
+        subprocess.run(open_cmd, check=True, timeout=10)
+        time.sleep(0.55)
+        deadline = time.monotonic() + 1.45
+        while time.monotonic() < deadline:
+            w = self.active_window()
+            if is_browser_app(w.app_name) and len(extract_browser_dom_elements(w.app_name, 1)) >= 2:
+                break
+            time.sleep(0.25)
 
     def perform(self, action: ActionSpec) -> str:
         if action.args.get("dry_run"):
@@ -708,19 +781,10 @@ class MacOSAdapter:
             )
             return f"quit {resolved}"
         if k == "url.open":
-            from .browser_bridge import extract_browser_dom_elements, is_browser_app
-
             url = str(a.get("url", "")).strip()
             if not url.startswith(("http://", "https://")):
                 raise ValueError("url.open requires http(s) URL")
-            subprocess.run(["open", url], check=True, timeout=10)
-            time.sleep(0.55)
-            deadline = time.monotonic() + 1.45
-            while time.monotonic() < deadline:
-                w = self.active_window()
-                if is_browser_app(w.app_name) and len(extract_browser_dom_elements(w.app_name, 1)) >= 2:
-                    break
-                time.sleep(0.25)
+            self._open_url_in_target_browser(url, requested_app=str(a.get("app") or ""))
             return f"opened {url}"
         if k == "web.search":
             from .web_atlas import build_direct_search_url
@@ -739,8 +803,8 @@ class MacOSAdapter:
                 url = atlas_url
             else:
                 url = f"https://www.youtube.com/results?search_query={q}"
-            subprocess.run(["open", url], check=True, timeout=10)
-            time.sleep(1.2)
+            self._open_url_in_target_browser(url, requested_app=str(a.get("app") or ""))
+            time.sleep(0.65)
             return f"searched {query!r} on {site}"
         if k == "media.play":
             from .media import resolve_youtube_watch_url

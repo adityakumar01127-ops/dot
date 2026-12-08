@@ -96,7 +96,9 @@ class ReflectionEngine:
                     if cand.action_kind != bad.action_kind or cand.target_label != bad.target_label:
                         recovery = cand
                         break
-            if recovery is not None:
+            if recovery is not None and (recovery.target_label or "").strip().lower() not in {
+                "new tab", "tab overview", "show sidebar", "reload this page", "go back", "go forward"
+            } and "new tab" not in (recovery.detail or "").lower():
                 s_type, s_key = _best_scope(recovery.app_name or bad.app_name, recovery.domain or bad.domain)
                 tgt = (recovery.target_label or bad.target_label or "control")[:48]
                 if recovery.action_kind != bad.action_kind:

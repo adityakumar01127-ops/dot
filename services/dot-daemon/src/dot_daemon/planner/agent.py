@@ -148,6 +148,8 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
         args["app"] = (planned.app or planned.target_label or "").strip()
     elif k == "url.open":
         args["url"] = (planned.url or "").strip()
+        if planned.app and planned.app.strip():
+            args["app"] = planned.app.strip()
     elif k == "web.search":
         args["site"] = (planned.search_site or "youtube").strip()
         args["query"] = (planned.search_query or planned.text or "").strip()
@@ -483,6 +485,7 @@ class AgentLoop:
         last_action_noop = False
         last_action_sig: Optional[tuple[str, str, str]] = None
         repeat_count = 0
+        ui_assist_retries = 0
         profile_txt = self.memory.prompt_profile_summary() if self.memory else ""
         step_budget = estimate_step_budget(goal, self.max_steps)
         await self._safe_set_acting("Working in background…" if self.headless else "Watching screen…")
@@ -782,9 +785,24 @@ class AgentLoop:
                     return await self._deliver_response(plan, input_source)
 
                 if plan.status == "ask_admin":
+                    q_note = plan.detail_message or plan.spoken_summary or plan.hud_verb
+                    q_blob = " ".join(
+                        p for p in [q_note, plan.thought, " ".join(plan.choices or [])] if p
+                    )
+                    if ui_assist_retries < 2 and re.search(
+                        r"\b(element[ _-]?ids?|coordinates?|x_norm|y_norm|field locations?|provide field|point them out|click on the .{1,28} fields?)\b",
+                        q_blob,
+                        re.IGNORECASE,
+                    ):
+                        ui_assist_retries += 1
+                        log.info("self-correcting bogus UI coordinate ask_admin (%d/2): %s", ui_assist_retries, q_note[:100])
+                        history.append(
+                            "SELF-CORRECTION: NEVER ask the Admin for coordinates, element IDs, or to click fields for you. "
+                            "Look at the visible GROUNDED UI ELEMENTS (including 'From'/'To'/date text labels) or click them directly / use `browser.select_autocomplete` or `url.open`."
+                        )
+                        continue
                     episode_outcome = "ask_admin"
                     self._pending_workflow_goal = goal
-                    q_note = plan.detail_message or plan.spoken_summary or plan.hud_verb
                     self.conversation_context.append(f"Admin: {goal} -> Dot asked: {q_note[:180]}")
                     self.conversation_context = self.conversation_context[-10:]
                     return await self._deliver_response(plan, input_source)
