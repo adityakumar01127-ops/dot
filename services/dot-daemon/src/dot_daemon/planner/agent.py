@@ -454,7 +454,7 @@ class AgentLoop:
             await self.rt.set_state(
                 "INTERACT",
                 label=(plan.hud_verb or "Dot")[:48],
-                message=card_body[:500],
+                message=card_body[:950],
                 choices=plan.choices[:4] if plan.choices else None,
                 attention=bool(plan.needs_attention) or plan.status == "ask_admin",
             )
@@ -736,6 +736,17 @@ class AgentLoop:
                             attention=True,
                         )
                         return "interact_open"
+
+                    # Never answer fresh inbox/mail checks from stale conversation history without calling mail.triage!
+                    if (
+                        plan.action is None
+                        and not executed_specs
+                        and re.search(r"\b(check|read|triage|summarize)\b.*\b(mail|email|emails|inbox|gmail)\b", goal, re.IGNORECASE)
+                    ):
+                        history.append(
+                            "SELF-CORRECTION: Never answer email/inbox checks from RECENT CONVERSATION memory. Call `mail.triage` on the live inbox now."
+                        )
+                        continue
 
                     # Milestone checkpoint guard: prevent premature completion when compound sub-goals remain
                     one_shot = bool(plan.action is not None and plan.action.kind in _ONE_SHOT_COMPLETE_KINDS)

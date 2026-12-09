@@ -874,7 +874,7 @@ class MacOSAdapter:
                 save_apple_drafts=bool(a.get("save_drafts", False)),
                 blackboard=bb,
             )
-            return res["summary_text"][:500]
+            return res["summary_text"][:1100]
         if k == "watchdog.create":
             from ..security.vault import AdminVault
             from ..watchdog import WatchdogManager

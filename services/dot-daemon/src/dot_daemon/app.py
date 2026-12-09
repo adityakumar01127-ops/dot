@@ -146,6 +146,8 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             try:
                 v = _get_vault()
                 mem = AdminBehaviorStore(v)
+                if input_source in {"typed", "text", "studio"}:
+                    mem.observe_utterance(goal)
                 pb = PlaybookStore(v)
             except Exception:
                 pass

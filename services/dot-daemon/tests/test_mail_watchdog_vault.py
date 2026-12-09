@@ -10,7 +10,11 @@ from fastapi.testclient import TestClient
 from dot_daemon.app import create_app
 from dot_daemon.blackboard import BlackboardStore
 from dot_daemon.os_control.base import ScreenState, UIElement, WindowInfo
-from dot_daemon.os_control.mail_triage import parse_apple_mail_output, triage_inbox_messages
+from dot_daemon.os_control.mail_triage import (
+    parse_apple_mail_output,
+    parse_gmail_ax_row_texts,
+    triage_inbox_messages,
+)
 from dot_daemon.os_control.vault_autofill import (
     build_dom_autofill_js,
     expand_personal_facts,
@@ -195,3 +199,82 @@ def test_vault_autofill_synonym_matching_tiers_and_js() -> None:
     sens_spec = resolve_planned_action(PlannedAction(kind="vault.autofill"), sens_screen, "Autofill tax form")
     assert sens_spec.args.get("contains_sensitive") is True
     assert classify(sens_spec) == Tier.T2
+
+
+def test_gmail_ax_row_parser_and_email_address_query_preservation() -> None:
+    row_bits = [
+        "Veeneta Jamwal",
+        "RE: Selection of AEC, VAC, and Foundation Sciences Courses for Second Semester- ",
+        "RE: Selection of AEC, VAC, and Foundation Sciences Courses for Second Semester- ",
+        "-",
+        "Dear Students The Google Form has been opened. Deadline for submitting your pref",
+        "Dec 9",
+    ]
+    parsed = parse_gmail_ax_row_texts(row_bits)
+    assert parsed is not None
+    assert parsed["sender"] == "Veeneta Jamwal"
+    assert parsed["subject"].startswith("RE: Selection of AEC")
+    assert "Google Form has been opened" in parsed["snippet"]
+    assert parsed["date"] == "Dec 9"
+
+    # Passing the user's own university email address + generic words must NOT filter out all emails!
+    bb = BlackboardStore()
+    res = triage_inbox_messages(
+        [parsed],
+        query="check my university email aditya.kumar1.26cse@bmu.edu.in important points",
+        account_label="Inbox (516) - aditya.kumar1.26cse@bmu.edu.in",
+        blackboard=bb,
+    )
+    assert res["count"] == 1
+    assert "aditya.kumar1.26cse@bmu.edu.in" in res["summary_text"]
+
+
+def test_agent_rejects_stale_history_done_on_fresh_mail_check() -> None:
+    from types import SimpleNamespace
+    from dot_daemon.planner.agent import AgentLoop
+    from dot_daemon.planner.schema import StepPlan
+
+    class _MockOS:
+        def observe_screen(self, include_screenshot: bool = True) -> ScreenState:
+            return ScreenState(window=WindowInfo("Antigravity", 1, "IDE"), screen_width=1440, screen_height=900, elements=[])
+
+    class _MockRouter:
+        adapter = _MockOS()
+
+        async def execute(self, spec: ActionSpec, keep_acting: bool = True):
+            return SimpleNamespace(status="ok", tier=Tier.T0, detail="Inbox Triage (3 emails)")
+
+    class _MockRuntime:
+        router = _MockRouter()
+        tts = None
+        hud = SimpleNamespace(state="ACTING")
+
+        async def set_state(self, state: str, **kwargs) -> None:
+            self.hud.state = state
+
+    class _MockPlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan_step(self, goal, screen, history, conversation_context, **kwargs) -> StepPlan:
+            self.calls += 1
+            if self.calls == 1:
+                return StepPlan(
+                    thought="Already checked mail earlier",
+                    status="done",
+                    hud_verb="Done",
+                    spoken_summary="No new emails.",
+                )
+            return StepPlan(
+                thought="Run live mail.triage",
+                status="done",
+                hud_verb="Checked inbox",
+                spoken_summary="Here are your 3 inbox highlights.",
+                action=PlannedAction(kind="mail.triage"),
+            )
+
+    planner = _MockPlanner()
+    loop = AgentLoop(_MockRuntime(), planner, step_settle_s=0.0, headless=True)
+    outcome = asyncio.run(loop.run_goal("Check mail", input_source="typed"))
+    assert outcome in {"done", "interact_open"}
+    assert planner.calls == 2

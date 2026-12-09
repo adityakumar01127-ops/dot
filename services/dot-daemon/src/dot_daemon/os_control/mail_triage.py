@@ -180,11 +180,164 @@ _GMAIL_READ_JS = r"""(function(){
 })()"""
 
 
-def read_gmail_browser_tab(*, limit: int = 10, unread_only: bool = False) -> list[dict[str, Any]]:
-    """Inspect any open Gmail tab in Chrome/Opera/Brave/Edge/Arc/Safari headlessly."""
+def parse_gmail_ax_row_texts(bits: list[str]) -> Optional[dict[str, Any]]:
+    """Parse normalized text fragments collected from a Gmail WebKit/Chromium `AXRow`."""
+    cleaned = [re.sub(r"[\u200b\xa0]+", " ", b).strip() for b in bits if b and b.strip()]
+    if not cleaned:
+        return None
+    sender = cleaned[0][:90]
+    rest = list(cleaned[1:])
+    # Skip thread count integer badge right after sender (e.g. '2')
+    if rest and rest[0].isdigit() and len(rest[0]) <= 3:
+        rest = rest[1:]
+    if not rest:
+        return None
+
+    date_str = ""
+    if rest and (
+        re.search(r"^(?:\d{1,2}:\d{2}\s*[APMapm]{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2})$", rest[-1])
+    ):
+        date_str = rest.pop(-1)[:48]
+
+    # Strip Attachment markers while keeping real subject/snippet
+    filtered = [x for x in rest if x not in {"-", "Attachment:"} and not re.search(r"\.(?:jpg|jpeg|png|pdf|zip|xlsx|docx|csv)$", x, re.I)]
+    if not filtered:
+        return None
+
+    # First item is often Gmail's combined 'Subject - Snippet'; second item (if present) is cleaner subject
+    subject = filtered[0]
+    snippet = ""
+    if len(filtered) >= 2 and filtered[1] and (filtered[1] in filtered[0] or filtered[0].startswith(filtered[1][:24])):
+        subject = filtered[1]
+        if len(filtered) >= 3:
+            snippet = " ".join(filtered[2:])
+        elif " - " in filtered[0]:
+            snippet = filtered[0].split(" - ", 1)[1]
+    elif " - " in filtered[0]:
+        subject, snippet = filtered[0].split(" - ", 1)
+    elif len(filtered) >= 2:
+        snippet = " ".join(filtered[1:])
+
+    return {
+        "source": "gmail",
+        "sender": sender,
+        "subject": subject.strip()[:140] or "(no subject)",
+        "snippet": re.sub(r"\s+", " ", snippet).strip()[:220],
+        "date": date_str,
+        "unread": False,
+    }
+
+
+def read_gmail_browser_ax(*, limit: int = 12, account_hint: str = "") -> tuple[list[dict[str, Any]], str]:
+    """Read visible Gmail rows directly via macOS AXUIElement across open browsers (works in Opera/Safari without JS!)."""
     if sys.platform != "darwin" or os.environ.get("PYTEST_CURRENT_TEST"):
-        return []
-    browsers = ("Google Chrome", "Opera", "Brave Browser", "Microsoft Edge", "Arc", "Safari")
+        return [], ""
+    try:
+        import AppKit  # type: ignore
+        import ApplicationServices as AS  # type: ignore
+        from .macos import _ax_attr
+    except Exception:
+        return [], ""
+
+    hint_low = (account_hint or "").strip().lower()
+    email_m = re.search(r"[\w.+-]+@[\w.-]+\.\w+", hint_low)
+    acct_needle = email_m.group(0) if email_m else ""
+    browsers = ("Opera", "Google Chrome", "Safari", "Brave Browser", "Arc", "Microsoft Edge")
+    running = {str(a.localizedName()): int(a.processIdentifier()) for a in AppKit.NSWorkspace.sharedWorkspace().runningApplications() if a.localizedName()}
+
+    candidates: list[tuple[int, str, Any, str]] = []
+    for bname in browsers:
+        pid = running.get(bname)
+        if not pid:
+            continue
+        ax_app = AS.AXUIElementCreateApplication(pid)
+        try:
+            AS.AXUIElementSetAttributeValue(ax_app, "AXEnhancedUserInterface", True)
+            AS.AXUIElementSetAttributeValue(ax_app, "AXManualAccessibility", True)
+        except Exception:
+            pass
+        wins = list(_ax_attr(AS, ax_app, AS.kAXWindowsAttribute) or [])
+        if not wins:
+            for extra_attr in (AS.kAXFocusedWindowAttribute, AS.kAXMainWindowAttribute):
+                w_extra = _ax_attr(AS, ax_app, extra_attr)
+                if w_extra is not None:
+                    wins.append(w_extra)
+                    break
+        for w in wins[:6]:
+            w_title = str(_ax_attr(AS, w, AS.kAXTitleAttribute) or "")
+            # Locate Gmail AXWebArea inside this window
+            found_wa: list[tuple[Any, str, str]] = []
+
+            def _find_wa(node: Any, d: int = 0) -> None:
+                if d > 12 or found_wa:
+                    return
+                r = str(_ax_attr(AS, node, AS.kAXRoleAttribute) or "")
+                if r == "AXWebArea":
+                    wt = str(_ax_attr(AS, node, AS.kAXTitleAttribute) or w_title or "")
+                    wu = str(_ax_attr(AS, node, "AXURL") or "")
+                    if "mail.google.com" in wu.lower() or "mail" in wt.lower() or "@" in wt:
+                        found_wa.append((node, wt, wu))
+                    return
+                for c in (_ax_attr(AS, node, AS.kAXChildrenAttribute) or [])[:60]:
+                    _find_wa(c, d + 1)
+
+            _find_wa(w)
+            for wa, wt, wu in found_wa:
+                score = 1
+                if acct_needle and acct_needle in (wt + " " + wu).lower():
+                    score += 10
+                elif "bmu" in hint_low and "bmu" in (wt + " " + wu).lower():
+                    score += 5
+                candidates.append((score, wt, wa, bname))
+
+    if not candidates:
+        return [], ""
+    candidates.sort(key=lambda t: t[0], reverse=True)
+    _score, win_title, target_wa, _bname = candidates[0]
+
+    cap = max(1, min(int(limit or 12), 25))
+    out: list[dict[str, Any]] = []
+
+    def _walk_rows(node: Any, d: int = 0) -> None:
+        if d > 22 or len(out) >= cap:
+            return
+        r = str(_ax_attr(AS, node, AS.kAXRoleAttribute) or "")
+        if r == "AXRow":
+            bits: list[str] = []
+
+            def _collect(n: Any, dd: int = 0) -> None:
+                if dd > 6 or len(bits) >= 12:
+                    return
+                rr = str(_ax_attr(AS, n, AS.kAXRoleAttribute) or "")
+                t = str(
+                    _ax_attr(AS, n, AS.kAXTitleAttribute)
+                    or _ax_attr(AS, n, AS.kAXDescriptionAttribute)
+                    or _ax_attr(AS, n, AS.kAXValueAttribute)
+                    or ""
+                ).strip()
+                if rr in {"AXStaticText", "AXLink", "AXCell"} and t and t not in bits:
+                    bits.append(t[:140])
+                for cc in (_ax_attr(AS, n, AS.kAXChildrenAttribute) or [])[:20]:
+                    _collect(cc, dd + 1)
+
+            _collect(node)
+            parsed = parse_gmail_ax_row_texts(bits)
+            if parsed:
+                out.append(parsed)
+            return
+        for c in (_ax_attr(AS, node, AS.kAXChildrenAttribute) or [])[:120]:
+            _walk_rows(c, d + 1)
+
+    _walk_rows(target_wa)
+    return out, win_title
+
+
+def read_gmail_browser_tab(*, limit: int = 12, unread_only: bool = False, account_hint: str = "") -> tuple[list[dict[str, Any]], str]:
+    """Inspect any open Gmail tab across browsers via AppleScript JS (Chrome/Safari) or macOS AXUIElement (Opera + all browsers)."""
+    if sys.platform != "darwin" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return [], ""
+    # AppleScript JS works in Chrome/Brave/Edge/Arc/Safari (skip Opera, whose sdef disables `execute javascript`)
+    browsers = ("Google Chrome", "Brave Browser", "Microsoft Edge", "Arc", "Safari")
     for app_name in browsers:
         if app_name == "Safari":
             script = (
@@ -219,40 +372,52 @@ def read_gmail_browser_tab(*, limit: int = 10, unread_only: bool = False) -> lis
             continue
         if isinstance(parsed, list) and parsed:
             if unread_only:
-                parsed = [m for m in parsed if m.get("unread")]
-            return parsed[: max(1, min(limit, 25))]
-    return []
+                unread_hits = [m for m in parsed if m.get("unread")]
+                if unread_hits:
+                    return unread_hits[: max(1, min(limit, 25))], ""
+            return parsed[: max(1, min(limit, 25))], ""
+
+    # Universal AXUIElement fallback (works immediately in Opera + Safari without Developer JS!)
+    return read_gmail_browser_ax(limit=limit, account_hint=account_hint)
 
 
 def triage_inbox_messages(
     raw_items: list[dict[str, Any]],
     *,
     query: str = "",
+    account_label: str = "",
     draft_replies: bool = True,
     reply_instruction: str = "",
     save_apple_drafts: bool = False,
     blackboard: Optional[BlackboardStore] = None,
 ) -> dict[str, Any]:
     """Rank, summarize, and draft replies for fetched emails, saving brief to Blackboard."""
-    q_low = (query or "").strip().lower()
-    # Ignore generic filter words when matching topic keywords
-    topic_terms = [
-        t for t in re.findall(r"[a-z0-9]{3,}", q_low)
-        if t not in {"unread", "inbox", "email", "emails", "mail", "mails", "triage", "summarize", "summary", "check", "draft", "replies", "reply", "all", "latest", "recent", "gmail", "apple"}
-    ]
+    # Strip email addresses before extracting topic keywords (an address is an inbox selector, not a subject filter)
+    q_no_email = re.sub(r"[\w.+-]+@[\w.-]+\.\w+", " ", (query or "").strip().lower())
+    stop = {
+        "unread", "inbox", "email", "emails", "mail", "mails", "triage", "summarize", "summary",
+        "check", "draft", "replies", "reply", "all", "latest", "recent", "gmail", "apple",
+        "important", "points", "university", "college", "work", "personal", "give", "show", "read",
+    }
+    topic_terms = [t for t in re.findall(r"[a-z0-9]{3,}", q_no_email) if t not in stop]
+
+    selected_raw = list(raw_items)
+    if topic_terms and raw_items:
+        narrowed = [
+            raw for raw in raw_items
+            if any(t in f"{raw.get('sender','')} {raw.get('subject','')} {raw.get('snippet','')}".lower() for t in topic_terms)
+        ]
+        if narrowed:
+            selected_raw = narrowed
 
     triaged: list[MailItem] = []
-    for raw in raw_items:
+    for raw in selected_raw:
         sender = str(raw.get("sender") or "")
         subject = str(raw.get("subject") or "(no subject)")
         snippet = str(raw.get("snippet") or "")
         date_str = str(raw.get("date") or "")
         unread = bool(raw.get("unread", False))
         source = str(raw.get("source") or "mail")
-        if topic_terms:
-            hay = f"{sender} {subject} {snippet}".lower()
-            if not any(t in hay for t in topic_terms):
-                continue
         prio, needs_reply = classify_mail_priority(sender, subject, snippet, unread)
         reply = synthesize_reply_draft(sender, subject, snippet, reply_instruction) if (draft_replies and needs_reply) else ""
         if reply and save_apple_drafts and source == "apple_mail":
@@ -272,17 +437,20 @@ def triage_inbox_messages(
     rank = {"urgent": 0, "action": 1, "fyi": 2, "promo": 3}
     triaged.sort(key=lambda m: (rank.get(m.priority, 9), 0 if m.unread else 1))
 
-    lines = [f"### Inbox Triage ({len(triaged)} emails)"]
+    include_draft_lines = bool(reply_instruction.strip() or re.search(r"\b(draft|repl(?:y|ies))\b", query or "", re.I))
+    acct_tag = f" — {account_label}" if account_label else ""
+    lines = [f"### Inbox Triage ({len(triaged)} emails{acct_tag})"]
     draft_count = 0
     for idx, m in enumerate(triaged, start=1):
         badge = m.priority.upper() + (" • UNREAD" if m.unread else "")
-        lines.append(f"{idx}. [{badge}] **{m.subject}** — {m.sender}")
-        if m.snippet:
-            lines.append(f"   {m.snippet[:160]}")
+        when = f" ({m.date})" if m.date else ""
+        snip = f" — {m.snippet[:95]}" if m.snippet and m.snippet.lower() not in m.subject.lower() else ""
+        lines.append(f"{idx}. [{badge}] **{m.subject}** ({m.sender}{when}){snip}")
         if m.suggested_reply and draft_count < 4:
             draft_count += 1
-            one_line = m.suggested_reply.replace("\n", " ")[:160]
-            lines.append(f"   Draft Reply: {one_line}")
+            if include_draft_lines:
+                one_line = m.suggested_reply.replace("\n", " ")[:140]
+                lines.append(f"   Draft: {one_line}")
 
     summary_text = "\n".join(lines) if triaged else "No matching unread/recent emails found in open Apple Mail or Gmail."
     bb = blackboard or GLOBAL_BLACKBOARD
@@ -310,7 +478,7 @@ def run_mail_triage(
     *,
     platform: str = "auto",
     query: str = "",
-    limit: int = 10,
+    limit: int = 15,
     unread_only: bool = True,
     draft_replies: bool = True,
     reply_instruction: str = "",
@@ -321,23 +489,38 @@ def run_mail_triage(
     plat = (platform or "auto").strip().lower()
     raw: list[dict[str, Any]] = []
     sources_checked: list[str] = []
+    account_label = ""
 
-    if plat in {"auto", "gmail"}:
-        gmail_items = read_gmail_browser_tab(limit=limit, unread_only=unread_only)
-        sources_checked.append("gmail")
-        raw.extend(gmail_items)
-        if unread_only and not raw:
-            raw.extend(read_gmail_browser_tab(limit=limit, unread_only=False))
-    if plat in {"auto", "apple_mail", "mail"} and (plat != "auto" or not raw):
-        mail_items = read_apple_mail_inbox(limit=limit, unread_only=unread_only)
-        sources_checked.append("apple_mail")
-        raw.extend(mail_items)
-        if unread_only and not mail_items:
-            raw.extend(read_apple_mail_inbox(limit=limit, unread_only=False))
+    if plat in {"auto", "gmail", "apple_mail", "mail"}:
+        if plat in {"apple_mail", "mail"}:
+            mail_items = read_apple_mail_inbox(limit=limit, unread_only=unread_only)
+            sources_checked.append("apple_mail")
+            raw.extend(mail_items)
+            if unread_only and not raw:
+                raw.extend(read_apple_mail_inbox(limit=limit, unread_only=False))
+        # Also read open Gmail tab if requested or if Apple Mail had 0 messages
+        if plat in {"auto", "gmail"} or not raw:
+            gmail_items, acct = read_gmail_browser_tab(limit=limit, unread_only=unread_only, account_hint=query)
+            sources_checked.append("gmail")
+            if acct and not account_label:
+                account_label = acct[:72]
+            raw.extend(gmail_items)
+            if unread_only and not gmail_items:
+                g2, acct2 = read_gmail_browser_tab(limit=limit, unread_only=False, account_hint=query)
+                raw.extend(g2)
+                if acct2 and not account_label:
+                    account_label = acct2[:72]
+        if plat == "auto" and not raw:
+            mail_items = read_apple_mail_inbox(limit=limit, unread_only=unread_only)
+            sources_checked.append("apple_mail")
+            raw.extend(mail_items)
+            if unread_only and not mail_items:
+                raw.extend(read_apple_mail_inbox(limit=limit, unread_only=False))
 
     res = triage_inbox_messages(
         raw,
         query=query,
+        account_label=account_label,
         draft_replies=draft_replies,
         reply_instruction=reply_instruction,
         save_apple_drafts=save_apple_drafts,
