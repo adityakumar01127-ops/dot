@@ -67,6 +67,11 @@ _ONE_SHOT_COMPLETE_KINDS = frozenset({
     "presentation.create",
     "document.create_docx",
     "spreadsheet.create_xlsx",
+    "mail.triage",
+    "watchdog.create",
+    "watchdog.list",
+    "watchdog.delete",
+    "vault.save_fact",
     "calendar.create_event",
     "reminder.create",
     "notes.create",
@@ -171,6 +176,31 @@ def resolve_planned_action(planned: PlannedAction, screen: ScreenState, hud_verb
     elif k == "pdf.extract_text":
         args["path"] = (planned.file_path or "").strip()
         args["query"] = (planned.file_query or planned.search_query or planned.text or planned.target_label or "").strip()
+    elif k == "mail.triage":
+        args["platform"] = (planned.target_platform or "auto").strip().lower()
+        args["query"] = (planned.search_query or planned.text or "").strip()
+        args["draft_replies"] = True if planned.draft_replies is None else bool(planned.draft_replies)
+        if planned.clear_before_typing:
+            args["save_drafts"] = True
+    elif k == "watchdog.create":
+        args["goal"] = (planned.search_query or planned.text or planned.target_label or "").strip()
+        if planned.interval_minutes is not None:
+            args["interval_minutes"] = max(1, int(planned.interval_minutes))
+    elif k == "watchdog.list":
+        pass
+    elif k == "watchdog.delete":
+        args["id"] = (planned.target_label or planned.search_query or planned.text or "").strip()
+    elif k == "vault.save_fact":
+        args["fact_key"] = (planned.fact_key or planned.target_label or "").strip()
+        args["text"] = (planned.text or "").strip()
+    elif k == "vault.autofill":
+        args["overwrite"] = bool(planned.clear_before_typing)
+        if any(
+            re.search(r"\b(pan|passport|aadhaar|aadhar|ssn|tax|bank)\b", e.label or "", re.IGNORECASE)
+            for e in screen.elements
+            if e.role in {"AXTextField", "AXTextArea", "AXComboBox", "DOMInput"}
+        ):
+            args["contains_sensitive"] = True
     elif k == "web.deep_research":
         args["query"] = (planned.search_query or planned.text or planned.target_label or "").strip()
     elif k == "web.extract_page":

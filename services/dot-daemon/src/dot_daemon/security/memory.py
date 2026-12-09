@@ -59,8 +59,8 @@ class AdminBehaviorStore:
             pairs = ", ".join(f"{k} -> {v}" for k, v in list(d.preferred_apps.items())[:10])
             lines.append(f"- Admin preferred desktop apps: {pairs}")
         if d.personal_facts:
-            facts = "; ".join(f"{k}={v}" for k, v in list(d.personal_facts.items())[:15])
-            lines.append(f"- Admin saved personal facts & defaults: {facts}")
+            facts = "; ".join(f"{k}={v}" for k, v in list(d.personal_facts.items())[:25])
+            lines.append(f"- Admin encrypted Vault personal facts (`~/.dot/vault.enc`): {facts}")
         if d.notes:
             for n in d.notes[-5:]:
                 lines.append(f"- Habit/Preference: {n}")

@@ -49,6 +49,7 @@ class VaultData:
     notes: list[str] = field(default_factory=list)
     playbooks: list[dict[str, Any]] = field(default_factory=list)
     personal_facts: dict[str, str] = field(default_factory=dict)
+    watchdogs: list[dict[str, Any]] = field(default_factory=list)
     earcons_enabled: bool = True
     enrolled_at: Optional[str] = None
 
@@ -276,6 +277,30 @@ class AdminVault:
                 d.personal_facts.pop(ck, None)
         self.save(d)
         return dict(d.personal_facts)
+
+    # --- Recurring Watchdogs (encrypted inside vault.enc) --------------------
+    def get_watchdogs(self) -> list[dict[str, Any]]:
+        return [dict(w) for w in self.load().watchdogs]
+
+    def upsert_watchdog(self, entry: dict[str, Any]) -> dict[str, Any]:
+        d = self.load()
+        wid = str(entry.get("id") or f"wd-{secrets.token_hex(4)}")
+        clean = dict(entry)
+        clean["id"] = wid
+        d.watchdogs = [w for w in d.watchdogs if w.get("id") != wid]
+        d.watchdogs.insert(0, clean)
+        d.watchdogs = d.watchdogs[:25]
+        self.save(d)
+        return dict(clean)
+
+    def delete_watchdog(self, watchdog_id: str) -> bool:
+        d = self.load()
+        before = len(d.watchdogs)
+        d.watchdogs = [w for w in d.watchdogs if w.get("id") != watchdog_id]
+        if len(d.watchdogs) == before:
+            return False
+        self.save(d)
+        return True
 
     # --- Audit Trail (never logs raw audio, video frames, or secrets) ----------
     def record_audit(

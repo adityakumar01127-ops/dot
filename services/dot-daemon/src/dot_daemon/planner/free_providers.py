@@ -22,7 +22,7 @@ _SCHEMA_GUIDE = (
     '"choices": [str]|null, "needs_attention": bool, "learned_preference": str|null, "completed_milestone": int|null, '
     '"self_check": str|null, "expected_outcome": str|null, '
     '"action": {"kind": "app.open"|"app.quit"|"url.open"|"web.search"|"web.deep_research"|"web.extract_page"|"media.play"|"presentation.create"|'
-    '"document.create_docx"|"spreadsheet.create_xlsx"|"pdf.extract_text"|"calendar.create_event"|"reminder.create"|"notes.create"|'
+    '"document.create_docx"|"spreadsheet.create_xlsx"|"pdf.extract_text"|"mail.triage"|"watchdog.create"|"watchdog.list"|"watchdog.delete"|"vault.autofill"|"vault.save_fact"|"calendar.create_event"|"reminder.create"|"notes.create"|'
     '"contacts.search"|"shortcuts.run"|"content.research_draft"|"social.compose"|"browser.switch_tab"|"browser.play_first"|'
     '"browser.dom_click"|"browser.dom_type"|"browser.select_autocomplete"|"photos.select_first"|"photos.share"|"click"|"double_click"|"right_click"|'
     '"type.text"|"key.press"|"scroll"|"wait"|"file.search"|"file.read"|"file.write"|"file.open"|"file.reveal"|'

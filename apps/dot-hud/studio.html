@@ -234,6 +234,22 @@
           <h3 style="margin:12px 0 8px;font-size:14px;">Active &amp; Recent Tasks</h3>
           <div class="perm-list" id="tasks-list" style="margin-bottom:18px;"></div>
 
+          <h3 style="margin:14px 0 8px;font-size:14px;">Scheduled Recurring Watchdogs (Daemon Loop)</h3>
+          <form class="key-form" id="watchdog-form" style="margin-bottom:10px;">
+            <div style="display:grid;grid-template-columns:2fr 100px auto;gap:8px;align-items:end;">
+              <label>
+                <span>Watch Condition / Goal</span>
+                <input type="text" id="watchdog-goal-input" placeholder="e.g. Check BTC price drops below 80000 OR ConfirmTkt 3A Delhi to Motihari" autocomplete="off" />
+              </label>
+              <label>
+                <span>Every (min)</span>
+                <input type="number" id="watchdog-interval-input" value="15" min="1" max="1440" />
+              </label>
+              <button class="btn btn-primary" type="submit">Add Watchdog</button>
+            </div>
+          </form>
+          <div class="perm-list" id="watchdogs-list" style="margin-bottom:18px;"></div>
+
           <div style="display:flex;align-items:center;justify-content:space-between;margin:14px 0 8px;">
             <h3 style="margin:0;font-size:14px;">Shared Blackboard Memory (Cross-Task Context)</h3>
             <button class="btn btn-ghost btn-sm" type="button" id="btn-clear-blackboard">Clear Blackboard</button>
@@ -244,8 +260,8 @@
           <form class="key-form" id="profile-fact-form" style="margin-bottom:12px;">
             <div style="display:grid;grid-template-columns:1fr 2fr auto;gap:8px;align-items:end;">
               <label>
-                <span>Fact Key</span>
-                <input type="text" id="fact-key-input" placeholder="e.g. home_station" maxlength="48" />
+                <span>Fact Key (for portal autofill)</span>
+                <input type="text" id="fact-key-input" placeholder="full_name, email, phone, dob, city, pincode, college, pan_number" maxlength="48" />
               </label>
               <label>
                 <span>Value</span>

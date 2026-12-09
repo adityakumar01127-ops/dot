@@ -102,6 +102,26 @@ interface BrainCritiqueItem {
   optimal_shortcut: string;
 }
 
+interface WatchdogItem {
+  id: string;
+  label: string;
+  goal: string;
+  kind: string;
+  interval_seconds: number;
+  last_result?: string;
+  run_count?: number;
+  triggered_count?: number;
+  was_triggered?: boolean;
+}
+
+function escHtml(s: string): string {
+  return String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
 const DEFAULT_PROMPTS = [
   "My voice unlocks this device for secure hands-free work.",
   "Mera device sirf meri aawaz se chalna chahiye.",
@@ -432,6 +452,37 @@ async function refreshAll() {
       }
     } catch {
       // ignore
+    }
+  }
+
+  const wdList = document.getElementById("watchdogs-list");
+  if (wdList && env.daemon_running) {
+    try {
+      const wr = await fetch(`${DAEMON_BASE}/watchdogs`);
+      if (wr.ok) {
+        const wdata = await wr.json();
+        const items: WatchdogItem[] = wdata.watchdogs ?? [];
+        wdList.innerHTML = items.length
+          ? items
+              .map((w) => {
+                const mins = Math.max(1, Math.round((w.interval_seconds || 900) / 60));
+                return `
+              <div class="perm-item">
+                <div>
+                  <div class="perm-title">[${escHtml(w.kind)}] ${escHtml(w.label)} — <span class="stat-val ${w.was_triggered ? "warn" : "ok"}">every ${mins}m</span></div>
+                  <div class="perm-sub">ID: ${escHtml(w.id)} • Runs: ${w.run_count ?? 0} • ${escHtml(w.last_result ?? "scheduled")}</div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button class="btn btn-ghost btn-sm" data-run-watchdog="${escHtml(w.id)}">Run Now</button>
+                  <button class="btn btn-ghost btn-sm" data-delete-watchdog="${escHtml(w.id)}">Remove</button>
+                </div>
+              </div>`;
+              })
+              .join("")
+          : `<div class="trace-item">No watchdogs scheduled yet (e.g. "Check ConfirmTkt every 15 minutes for 3A seat availability").</div>`;
+      }
+    } catch {
+      // ignore transient offline
     }
   }
 
@@ -789,6 +840,54 @@ document.getElementById("brain-lessons-list")?.addEventListener("click", async (
     void refreshAll();
   } catch {
     appendLog("Failed to forget lesson.");
+  }
+});
+
+document.getElementById("watchdog-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const gInp = document.getElementById("watchdog-goal-input") as HTMLInputElement;
+  const iInp = document.getElementById("watchdog-interval-input") as HTMLInputElement;
+  const goal = gInp?.value.trim() ?? "";
+  const interval_minutes = Math.max(1, Math.min(1440, parseInt(iInp?.value || "15", 10) || 15));
+  if (!goal) return;
+  try {
+    const r = await fetch(`${DAEMON_BASE}/watchdogs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ goal, interval_minutes }),
+    });
+    if (r.ok) {
+      gInp.value = "";
+      appendLog(`Scheduled watchdog every ${interval_minutes}m: ${goal}`);
+      void refreshAll();
+    }
+  } catch {
+    appendLog("Failed to schedule watchdog.");
+  }
+});
+
+document.getElementById("watchdogs-list")?.addEventListener("click", async (e) => {
+  const target = e.target as HTMLElement;
+  const runId = target.closest<HTMLButtonElement>("[data-run-watchdog]")?.dataset.runWatchdog;
+  if (runId) {
+    try {
+      await fetch(`${DAEMON_BASE}/watchdogs/${encodeURIComponent(runId)}/run`, { method: "POST" });
+      appendLog(`Triggered watchdog check: ${runId}`);
+      void refreshAll();
+    } catch {
+      appendLog("Failed to run watchdog.");
+    }
+    return;
+  }
+  const delId = target.closest<HTMLButtonElement>("[data-delete-watchdog]")?.dataset.deleteWatchdog;
+  if (delId) {
+    try {
+      await fetch(`${DAEMON_BASE}/watchdogs/${encodeURIComponent(delId)}`, { method: "DELETE" });
+      appendLog(`Removed watchdog: ${delId}`);
+      void refreshAll();
+    } catch {
+      appendLog("Failed to remove watchdog.");
+    }
   }
 });
 

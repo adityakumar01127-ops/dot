@@ -20,6 +20,12 @@ ActionKind = Literal[
     "document.create_docx",
     "spreadsheet.create_xlsx",
     "pdf.extract_text",
+    "mail.triage",
+    "watchdog.create",
+    "watchdog.list",
+    "watchdog.delete",
+    "vault.autofill",
+    "vault.save_fact",
     "calendar.create_event",
     "reminder.create",
     "notes.create",
@@ -153,6 +159,15 @@ class PlannedAction(BaseModel):
     )
     shell_command: Optional[str] = Field(
         default=None, description="Shell command for shell.exec (Tier 2 — requires explicit Admin confirmation)."
+    )
+    interval_minutes: Optional[int] = Field(
+        default=None, description="Check interval in minutes for watchdog.create (e.g. 15)."
+    )
+    draft_replies: Optional[bool] = Field(
+        default=True, description="For mail.triage: generate suggested batch reply drafts."
+    )
+    fact_key: Optional[str] = Field(
+        default=None, description="Personal profile key for vault.save_fact (e.g. 'full_name', 'email', 'phone', 'dob', 'college', 'pan_number')."
     )
     require_confirmation: Optional[bool] = Field(
         default=False,

@@ -41,8 +41,18 @@ _HEADLESS_CAPABLE_RE = re.compile(
     r"create\s+.*(?:ppt|powerpoint|presentation|slides|word|docx|doc|report|excel|xlsx|spreadsheet|sheet|"
     r"event|calendar|meeting|reminder|note)|"
     r"generate\s+.*(?:ppt|presentation|docx|report|xlsx|spreadsheet)|"
+    r"(?:read|check|summarize|triage|scan)\s+.*(?:inbox|unread|emails?|mails?|gmail)|"
+    r"(?:every\s+\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours))|"
+    r"(?:watchdog|alert\s+me\s+(?:if|when)|list\s+watchdogs|stop\s+watchdog|save\s+my\s+.{1,30}\s+(?:to|in)\s+vault)|"
     r"schedule\s+.*(?:meeting|call|event)|remind\s+me|add\s+reminder|save\s+.*note|"
     r"find\s+.*(?:contact|email|phone\s+number)|search\s+contacts|watch\s+.*video|play\s+.*(?:video|song|music))\b",
+    re.IGNORECASE,
+)
+
+
+_WATCHDOG_SCHEDULE_RE = re.compile(
+    r"\b(?:every\s+\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)|"
+    r"watchdog|alert\s+me\s+(?:if|when)|list\s+watchdogs|stop\s+watchdog|delete\s+watchdog|remove\s+watchdog)\b",
     re.IGNORECASE,
 )
 
@@ -52,6 +62,8 @@ def classify_goal_execution_mode(goal: str) -> ExecutionMode:
     g = (goal or "").strip()
     if not g:
         return "gui"
+    if _WATCHDOG_SCHEDULE_RE.search(g):
+        return "headless"
     if _GUI_REQUIRED_RE.search(g):
         return "gui"
     if _HEADLESS_CAPABLE_RE.search(g):

@@ -297,6 +297,9 @@ class MacOSAdapter:
 
     def __init__(self, preferred_apps: Optional[dict[str, str]] = None) -> None:
         self.preferred_apps: dict[str, str] = preferred_apps if preferred_apps is not None else {}
+        self._vault: Any = None
+        self._watchdog_manager: Any = None
+        self._blackboard: Any = None
 
     def permissions(self) -> dict[str, bool]:
         perms: dict[str, bool] = {}
@@ -859,6 +862,103 @@ class MacOSAdapter:
             target = str(a.get("path") or a.get("query") or "").strip()
             info = extract_pdf_document(target)
             return f"extracted {info['pages']} pages from {info['name']}: {info['preview']}"
+        if k == "mail.triage":
+            from .mail_triage import run_mail_triage
+
+            bb = self._blackboard
+            res = run_mail_triage(
+                platform=str(a.get("platform") or "auto"),
+                query=str(a.get("query") or ""),
+                draft_replies=bool(a.get("draft_replies", True)),
+                reply_instruction=str(action.text or ""),
+                save_apple_drafts=bool(a.get("save_drafts", False)),
+                blackboard=bb,
+            )
+            return res["summary_text"][:500]
+        if k == "watchdog.create":
+            from ..security.vault import AdminVault
+            from ..watchdog import WatchdogManager
+
+            goal_txt = str(a.get("goal") or a.get("query") or action.target_label or "").strip()
+            if not goal_txt:
+                raise ValueError("watchdog.create requires goal/query")
+            mgr = self._watchdog_manager
+            if mgr is None:
+                v = self._vault or AdminVault()
+                mgr = WatchdogManager(v, scheduler=None, blackboard=self._blackboard)
+            iv = a.get("interval_minutes")
+            wd = mgr.add_watchdog(goal_txt, interval_minutes=int(iv) if iv is not None else None)
+            mins = max(1, round(int(wd["interval_seconds"]) / 60))
+            return f"created watchdog {wd['id']} ({wd['label']}, every {mins}m)"
+        if k == "watchdog.list":
+            from ..security.vault import AdminVault
+
+            v = self._vault or AdminVault()
+            items = v.get_watchdogs()
+            if not items:
+                return "no scheduled watchdogs active"
+            lines = [
+                f"{w['id']}: {w['label']} (every {max(1, round(int(w.get('interval_seconds', 900)) / 60))}m, runs={w.get('run_count', 0)}, last={w.get('last_result', 'pending')})"
+                for w in items[:8]
+            ]
+            return " | ".join(lines)
+        if k == "watchdog.delete":
+            from ..security.vault import AdminVault
+
+            wid = str(a.get("id") or a.get("query") or action.target_label or "").strip()
+            v = self._vault or AdminVault()
+            ok = False
+            if wid:
+                ok = v.delete_watchdog(wid)
+                if not ok:
+                    for w in v.get_watchdogs():
+                        if wid.lower() in str(w.get("label") or "").lower() or wid.lower() in str(w.get("goal") or "").lower():
+                            ok = v.delete_watchdog(str(w["id"]))
+                            if ok:
+                                wid = str(w["id"])
+                                break
+            return f"removed watchdog {wid}" if ok else f"watchdog {wid!r} not found"
+        if k == "vault.save_fact":
+            from ..security.vault import AdminVault
+
+            fk = str(a.get("fact_key") or "").strip()
+            fv = str(action.text or a.get("text") or "").strip()
+            if not fk or not fv:
+                raise ValueError("vault.save_fact requires fact_key and text value")
+            v = self._vault or AdminVault()
+            facts = v.update_personal_facts({fk: fv})
+            return f"saved encrypted vault fact {fk!r} ({len(facts)} total)"
+        if k == "vault.autofill":
+            from ..security.vault import AdminVault
+            from .vault_autofill import match_ax_elements_to_facts, try_browser_dom_autofill
+
+            v = self._vault or AdminVault()
+            facts = v.get_personal_facts()
+            if not facts:
+                return "no personal facts in ~/.dot/vault.enc — add them in Dot Studio (6. Brain & Tasks) or say 'remember my email is ...'"
+            overwrite = bool(a.get("overwrite", False))
+            win = self.active_window()
+            dom_res = try_browser_dom_autofill(win.app_name, facts, overwrite=overwrite)
+            if dom_res is not None:
+                filled = list(dom_res.get("filled") or [])
+                skipped = list(dom_res.get("skipped") or [])
+                if filled:
+                    return f"autofilled {len(filled)} fields from Vault: {', '.join(filled[:10])}"
+                if skipped:
+                    return f"matching form fields already populated ({', '.join(skipped[:6])})"
+            # Native AX fallback (Safari without JS, desktop apps, PDFs)
+            ax_els = self._collect_elements(max_items=60, max_depth=12)
+            pairs = match_ax_elements_to_facts(ax_els, facts, overwrite=overwrite)
+            filled_ax: list[str] = []
+            for el, fkey, fval in pairs[:12]:
+                self._mouse_click(el.x, el.y, clicks=1)
+                time.sleep(0.08)
+                self._type_unicode(fval)
+                time.sleep(0.06)
+                filled_ax.append(fkey)
+            if filled_ax:
+                return f"autofilled {len(filled_ax)} AX fields from Vault: {', '.join(filled_ax)}"
+            return "no empty matching form fields found on screen for saved Vault facts"
         if k == "web.deep_research":
             from .web_engine import parallel_web_research
 

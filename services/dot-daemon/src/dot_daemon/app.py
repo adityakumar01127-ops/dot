@@ -47,6 +47,17 @@ class ProfileUpdateRequest(BaseModel):
     facts: dict[str, str]
 
 
+class WatchdogCreateRequest(BaseModel):
+    goal: str
+    label: Optional[str] = None
+    interval_minutes: Optional[int] = None
+    kind: Optional[str] = None
+    target: Optional[str] = None
+    condition_op: Optional[str] = None
+    threshold: Optional[float] = None
+    match_text: Optional[str] = None
+
+
 class VoiceSettingsRequest(BaseModel):
     voice_persona: str = "gemini_kore"
 
@@ -66,9 +77,19 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
             from .voice_boot import start_voice
 
             task = await start_voice(rt)
-        yield
-        if task is not None:
-            task.cancel()
+        wd_task = None
+        # Skip auto-opening ~/.dot/vault.enc inside sandboxed TestClient tests unless test provides rt._vault
+        if not os.environ.get("PYTEST_CURRENT_TEST") or getattr(rt, "_vault", None) is not None:
+            wd_mgr = _get_watchdog_manager()
+            _sync_adapter_refs()
+            wd_task = asyncio.create_task(wd_mgr.run_forever(), name="dot-watchdog-loop")
+        try:
+            yield
+        finally:
+            if wd_task is not None:
+                wd_task.cancel()
+            if task is not None:
+                task.cancel()
 
     app = FastAPI(title="dot-daemon", version=__version__, lifespan=lifespan)
     app.add_middleware(
@@ -147,6 +168,26 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
         rt._scheduler = sched  # type: ignore[attr-defined]
         rt.on_interrupt = lambda reason: sched.cancel_all(reason)
         return sched
+
+    def _get_watchdog_manager():
+        from .watchdog import WatchdogManager
+
+        mgr = getattr(rt, "_watchdog_manager", None)
+        if isinstance(mgr, WatchdogManager):
+            return mgr
+        mgr = WatchdogManager(_get_vault(), _get_scheduler(), runtime=rt, blackboard=_get_blackboard())
+        rt._watchdog_manager = mgr  # type: ignore[attr-defined]
+        return mgr
+
+    def _sync_adapter_refs() -> None:
+        adp = getattr(rt.router, "adapter", None)
+        if adp is not None:
+            try:
+                adp._vault = _get_vault()
+                adp._watchdog_manager = _get_watchdog_manager()
+                adp._blackboard = _get_blackboard()
+            except Exception:
+                pass
 
     @app.get("/health")
     @app.get("/healthz")
@@ -434,6 +475,49 @@ def create_app(runtime: Optional[DotRuntime] = None, voice: bool = False, debug:
     @app.get("/brain/summary")
     async def get_brain_summary() -> dict:
         return _get_brain().summary_public(limit=25)
+
+    @app.get("/watchdogs")
+    async def list_watchdogs() -> dict:
+        _sync_adapter_refs()
+        mgr = _get_watchdog_manager()
+        items = mgr.list_watchdogs()
+        return {"ok": True, "count": len(items), "watchdogs": items}
+
+    @app.post("/watchdogs")
+    async def create_watchdog(req: WatchdogCreateRequest) -> dict:
+        _sync_adapter_refs()
+        goal = req.goal.strip()
+        if not goal:
+            raise HTTPException(status_code=400, detail="goal cannot be empty")
+        mgr = _get_watchdog_manager()
+        wd = mgr.add_watchdog(
+            goal,
+            label=req.label,
+            interval_minutes=req.interval_minutes,
+            kind=req.kind,
+            target=req.target,
+            condition_op=req.condition_op,
+            threshold=req.threshold,
+            match_text=req.match_text,
+        )
+        return {"ok": True, "watchdog": wd, "watchdogs": mgr.list_watchdogs()}
+
+    @app.post("/watchdogs/{watchdog_id}/run")
+    async def run_watchdog_now(watchdog_id: str) -> dict:
+        _sync_adapter_refs()
+        mgr = _get_watchdog_manager()
+        res = await mgr.trigger_now(watchdog_id)
+        if res is None:
+            raise HTTPException(status_code=404, detail=f"Watchdog {watchdog_id!r} not found")
+        return {"ok": True, **res, "watchdogs": mgr.list_watchdogs()}
+
+    @app.delete("/watchdogs/{watchdog_id}")
+    async def remove_watchdog(watchdog_id: str) -> dict:
+        mgr = _get_watchdog_manager()
+        ok = mgr.remove_watchdog(watchdog_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"Watchdog {watchdog_id!r} not found")
+        return {"ok": True, "watchdogs": mgr.list_watchdogs()}
 
     @app.delete("/brain/lessons/{lesson_id}")
     async def delete_brain_lesson(lesson_id: int) -> dict:
